@@ -176,7 +176,7 @@ have shortened is not `complete`.
 
 ## Licence
 
-Code: AGPL-3.0-or-later or commercial
+Code: AGPL-3.0-or-later
 ([LICENSING.md](https://github.com/maschinenlesbar-org/destatis-genesis-cli/blob/main/LICENSING.md)).
 Data: the figures are the Statistisches Bundesamt's (Destatis), served live, under the
 [Datenlizenz Deutschland – Namensnennung – Version 2.0](https://www.govdata.de/dl-de/by-2-0):
