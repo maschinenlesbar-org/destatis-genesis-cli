@@ -20,8 +20,12 @@ This installs the **`destatis-mcp`** command (Node.js 22.12+). Or run the contai
 image, for linux/amd64 and linux/arm64, which needs no Node.js:
 
 ```bash
-docker run -i --rm ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest
+docker run -i --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest
 ```
+
+The flags keep the container's file system read-only, drop every Linux capability and rule out
+gaining privileges; the server needs none of them, and every release is smoke-tested that way.
 
 ## Login
 
@@ -54,7 +58,8 @@ The server speaks MCP on stdio by default.
 ```bash
 claude mcp add destatis -- destatis-mcp
 # or with the image:
-claude mcp add destatis -- docker run -i --rm ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest
+claude mcp add destatis -- docker run -i --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`)
@@ -70,7 +75,7 @@ claude mcp add destatis -- docker run -i --rm ghcr.io/maschinenlesbar-org/destat
 ```
 
 To give the login in the entry rather than the credentials file, add
-`"env": { "DESTATIS_API_TOKEN": "…" }`. With the image, pass it through: `docker run -i --rm -e
+`"env": { "DESTATIS_API_TOKEN": "…" }`. With the image, pass it through: `docker run -i --rm --read-only --cap-drop ALL --security-opt no-new-privileges -e
 DESTATIS_API_TOKEN ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest`.
 
 **Over HTTP** (Streamable HTTP, one endpoint `POST /mcp`) the server calls GENESIS with your
@@ -88,7 +93,7 @@ claude mcp add --transport http destatis http://127.0.0.1:3000/mcp \
 
 In a container, publish the port on loopback only, mount the token file read-only and run the
 container as the file's owner (the server reads only its own user's token file):
-`docker run --rm -p 127.0.0.1:3000:3000 --user "$(id -u):$(id -g)" -e DESTATIS_API_TOKEN -v "$HOME/.config/destatis-genesis/mcp-token:/run/secrets/mcp-token:ro" ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest --transport http --host 0.0.0.0 --allowed-hosts localhost,127.0.0.1 --auth-token-file /run/secrets/mcp-token`.
+`docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:3000:3000 --user "$(id -u):$(id -g)" -e DESTATIS_API_TOKEN -v "$HOME/.config/destatis-genesis/mcp-token:/run/secrets/mcp-token:ro" ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest --transport http --host 0.0.0.0 --allowed-hosts localhost,127.0.0.1 --auth-token-file /run/secrets/mcp-token`.
 The token travels unencrypted over plain HTTP: beyond this machine, put a TLS proxy in front.
 
 For scripts and shared configs, pin a release and its digest from the
