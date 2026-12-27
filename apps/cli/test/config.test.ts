@@ -12,8 +12,7 @@ import { run } from "../src/cli/run.js";
 import { DestatisClient } from "@maschinenlesbar.org/destatis-genesis-client/internal/client";
 import { DestatisError } from "@maschinenlesbar.org/destatis-genesis-client/internal/errors";
 import type { CliDeps } from "../src/cli/io.js";
-import { readSecretFrom } from "../src/cli/io.js";
-import { CredentialStore, credentialValueProblem, maskCredential, resolveCredentialsPath } from "../src/cli/credentials.js";
+import { readSecretFrom, CredentialStore, credentialProblem, maskCredential, resolveCredentialsPath } from "../src/cli/credentials.js";
 import type { HttpRequest, HttpResponse } from "@maschinenlesbar.org/destatis-genesis-client/internal/http";
 import { makeMockTransport, jsonResponse, untimed } from "./helpers.js";
 import * as fx from "@maschinenlesbar.org/destatis-genesis-client/test/fixtures";
@@ -68,10 +67,10 @@ for (const name of ["token", "username", "password"]) {
     const value = VALUES[name] as string;
     // Only the 32-character token shows its ends; the username is shorter than 20, and a password never shows.
     const masked = name === "token" ? `${value.slice(0, 4)}…${value.slice(-4)}` : "****";
-    const cli = makeCli({ secret: `${value}\n` });
+    const cli = makeCli({ secret: value });
     try {
       assert.equal(await run(["config", "set", name], cli.deps), 0, cli.err.join("\n"));
-      assert.equal(cli.store.get(name), value);
+      assert.equal(cli.store.stored(name)?.value, value);
       assert.equal(statSync(cli.store.path).mode & 0o777, 0o600);
       assert.equal(statSync(join(cli.dir, "destatis-genesis")).mode & 0o777, 0o700);
       assert.ok(cli.err.join("\n").includes(`Stored ${name} (${masked}) in `), cli.err.join("\n"));
@@ -89,7 +88,7 @@ for (const name of ["token", "username", "password"]) {
       assert.match(untimed(cli.err.join("\n")), /^INFO  \[destatis\.config\] Credentials file: .*destatis-genesis\/credentials/m);
 
       assert.equal(await run(["config", "unset", name], cli.deps), 0);
-      assert.equal(cli.store.get(name), undefined);
+      assert.equal(cli.store.stored(name)?.value, undefined);
       assert.equal(await run(["config", "unset", name], cli.deps), 1);
       assert.equal(await run(["config", "get", name], cli.deps), 1);
     } finally {
@@ -118,7 +117,7 @@ test("config set never takes the value from the command line, and never repeats 
       const err = cli.err.join("\n");
       assert.match(err, /takes the name only/);
       assert.ok(!err.includes(value), err);
-      assert.equal(cli.store.get(name), undefined);
+      assert.equal(cli.store.stored(name)?.value, undefined);
     } finally {
       cli.cleanup();
     }
@@ -137,7 +136,7 @@ test("config set without a way to read a secret refuses, and stores nothing", as
   try {
     assert.equal(await run(["config", "set", "token"], cli.deps), 2);
     assert.match(cli.err.join("\n"), /No way to read a secret here/);
-    assert.equal(cli.store.get("token"), undefined);
+    assert.equal(cli.store.stored("token"), undefined);
   } finally {
     cli.cleanup();
   }
@@ -149,7 +148,7 @@ test("config set refuses a blank value, a line break, or what the library refuse
     try {
       assert.equal(await run(["config", "set", "password"], cli.deps), 2, JSON.stringify(secret));
       assert.match(cli.err.join("\n"), /Nothing was stored/);
-      assert.equal(cli.store.get("password"), undefined);
+      assert.equal(cli.store.stored("password"), undefined);
     } finally {
       cli.cleanup();
     }
@@ -227,7 +226,7 @@ test("half a login from the variables is not completed from the file", async () 
     const err = untimed(cli.err.join("\n"));
     assert.match(
       err,
-      /^ERROR \[destatis\.cli\] Provide BOTH --username and --password \(or use --token\)\. Env: DESTATIS_USERNAME \+ DESTATIS_PASSWORD, or DESTATIS_API_TOKEN\. Set: DESTATIS_USERNAME only\. A login is stored in the credentials file, but it is not read while a flag or a DESTATIS_\* variable gives any credential: remove DESTATIS_USERNAME to use it\.$/m,
+      /^ERROR \[destatis\.cli\] A login is a username and a password, or a token\. Set: DESTATIS_USERNAME only; the password is missing\. The credentials file is not read while a flag, a variable or a mounted file gives a credential\.$/m,
     );
     assert.ok(!err.includes(PASSWORD) && !err.includes(TOKEN));
   } finally {
@@ -235,28 +234,27 @@ test("half a login from the variables is not completed from the file", async () 
   }
 });
 
-test("half a login names where it came from, and a stored login it set aside (01-1)", async () => {
+test("half a login names where it came from, and that the credentials file is not read then (01-1)", async () => {
   const cli = makeCli();
   try {
     // A flag's half next to a full stored login.
     cli.store.set("username", USERNAME);
     cli.store.set("password", PASSWORD);
     assert.equal(await run(["--password", "flagpw123", "logincheck"], cli.deps), 2);
-    assert.match(cli.err.join("\n"), /Set: --password only\. A login is stored in the credentials file, but it is not read .*: remove --password to use it\./);
+    assert.match(cli.err.join("\n"), /Set: --password only; the username is missing\. The credentials file is not read while a flag, a variable or a mounted file gives a credential\./);
     assert.equal(cli.mt.calls.length, 0);
-    // No stored login: the source is named, the file is not mentioned.
+    // No stored login: the same.
     cli.err.length = 0;
     cli.store.unset("username");
     cli.store.unset("password");
     assert.equal(await run(["logincheck"], { ...cli.deps, env: { DESTATIS_USERNAME: "envuser123" } }), 2);
-    assert.match(cli.err.join("\n"), /Set: DESTATIS_USERNAME only\.$/m);
-    assert.doesNotMatch(cli.err.join("\n"), /credentials file/);
-    // A credentials file that cannot be read is not mentioned either, and does not stop the message.
+    assert.match(cli.err.join("\n"), /Set: DESTATIS_USERNAME only; the password is missing\./);
+    // A credentials file that cannot be read does not stop the message.
     cli.err.length = 0;
     cli.store.set("token", TOKEN);
     chmodSync(cli.store.path, 0o644);
     assert.equal(await run(["logincheck"], { ...cli.deps, env: { DESTATIS_PASSWORD: "envpass123" } }), 2);
-    assert.match(cli.err.join("\n"), /Set: DESTATIS_PASSWORD only\.$/m);
+    assert.match(cli.err.join("\n"), /Set: DESTATIS_PASSWORD only; the username is missing\./);
   } finally {
     cli.cleanup();
   }
@@ -269,12 +267,12 @@ test("the file's own login follows the same rules: a token with a login, or half
     cli.store.set("username", USERNAME);
     assert.equal(await run(["logincheck"], cli.deps), 2);
     assert.equal(cli.mt.calls.length, 0);
-    assert.match(cli.err.join("\n"), /A token cannot be combined with a username\/password \(set: the stored token, the stored username\)\..*destatis config unset/);
+    assert.match(cli.err.join("\n"), /A token cannot be combined with a username\/password \(set: the stored token, the stored username\): one login only\..*destatis config unset/);
     cli.err.length = 0;
     cli.store.unset("token");
     assert.equal(await run(["logincheck"], cli.deps), 2);
     assert.equal(cli.mt.calls.length, 0);
-    assert.match(cli.err.join("\n"), /Provide BOTH --username and --password.*The credentials file holds no password: `destatis config set password` stores it\./);
+    assert.match(cli.err.join("\n"), /Set: the stored username only; the password is missing\. `destatis config set password` stores it\./);
     assert.ok(!cli.err.join("\n").includes(USERNAME));
   } finally {
     cli.cleanup();
@@ -322,6 +320,23 @@ test("--guest ignores a stored login rather than refusing it", async () => {
   }
 });
 
+test("--guest refuses a login piped in or named by a _FILE variable, without reading either", async () => {
+  for (const [argv, env, named] of [
+    [["--guest", "--token-stdin", "find", "x"], {}, "--token-stdin"],
+    [["--guest", "find", "x"], { DESTATIS_PASSWORD_FILE: "/nonexistent/secret" }, "DESTATIS_PASSWORD_FILE"],
+  ] as const) {
+    const cli = makeCli({ env });
+    cli.deps.io.readPiped = () => assert.fail("stdin was read");
+    try {
+      assert.equal(await run([...argv], cli.deps), 2);
+      assert.ok(cli.err.join("\n").includes(`--guest cannot be combined with credentials (${named} set)`), cli.err.join("\n"));
+      assert.equal(cli.mt.calls.length, 0);
+    } finally {
+      cli.cleanup();
+    }
+  }
+});
+
 test("deps without a credentials store never read a credentials file", async () => {
   const cli = makeCli({ credentials: false, env: { XDG_CONFIG_HOME: "/nonexistent" } });
   try {
@@ -353,29 +368,29 @@ test("the credentials file: where it is, what it refuses, and how it masks", () 
   assert.equal(resolveCredentialsPath({ XDG_CONFIG_HOME: "/x" }), "/x/destatis-genesis/credentials");
   assert.equal(resolveCredentialsPath({ XDG_CONFIG_HOME: "relative", HOME: "/home/me" }), "/home/me/.config/destatis-genesis/credentials");
   assert.equal(resolveCredentialsPath({ XDG_CONFIG_HOME: "  ", HOME: "/home/me" }), "/home/me/.config/destatis-genesis/credentials");
-  assert.equal(maskCredential("short"), "****");
-  assert.equal(maskCredential(TOKEN), "0123…cdef");
-  assert.equal(credentialValueProblem("with spaces inside"), undefined);
-  assert.match(credentialValueProblem("a\r\nb") ?? "", /line break/);
+  assert.equal(maskCredential("short", "token"), "****");
+  assert.equal(maskCredential(TOKEN, "token"), "0123…cdef");
+  assert.equal(credentialProblem("password", "with spaces inside"), undefined);
+  assert.match(credentialProblem("password", "a\r\nb") ?? "", /line break/);
   const dir = mkdtempSync(join(tmpdir(), "destatis-store-"));
   try {
     const path = join(dir, "credentials");
     writeFileSync(path, "{ not json", { mode: 0o600 });
-    assert.throws(() => new CredentialStore(path).get("token"), /not valid JSON/);
+    assert.throws(() => new CredentialStore(path).stored("token")?.value, /not valid JSON/);
     writeFileSync(path, JSON.stringify({ token: 5 }), { mode: 0o600 });
-    assert.throws(() => new CredentialStore(path).get("token"), /not an object of names and strings/);
+    assert.throws(() => new CredentialStore(path).stored("token")?.value, /not an object of names and strings/);
     writeFileSync(path, JSON.stringify(["token"]), { mode: 0o600 });
-    assert.throws(() => new CredentialStore(path).get("token"), /not an object of names and strings/);
+    assert.throws(() => new CredentialStore(path).stored("token")?.value, /not an object of names and strings/);
     mkdirSync(join(dir, "real"));
     writeFileSync(join(dir, "real", "credentials"), JSON.stringify({ token: TOKEN }), { mode: 0o600 });
     symlinkSync(join(dir, "real", "credentials"), join(dir, "link"));
     // A link is named as one, with the fix: the file itself in its place, or the login stored again.
-    assert.throws(() => new CredentialStore(join(dir, "link")).get("token"), (err: Error) => {
+    assert.throws(() => new CredentialStore(join(dir, "link")).stored("token")?.value, (err: Error) => {
       assert.match(err.message, /link is a symbolic link; a credentials file is never read through a link/);
-      assert.match(err.message, /replace the link with the file itself, or remove it and store the login again with `destatis config set token` \(or `username` and `password`\)/);
+      assert.match(err.message, /replace the link with the file itself, or remove it and store token, username, password again with `destatis config set`/);
       return true;
     });
-    assert.throws(() => new CredentialStore(join(dir, "real")).get("token"), /real is not a regular file; it cannot be the credentials file/);
+    assert.throws(() => new CredentialStore(join(dir, "real")).stored("token")?.value, /real is not a regular file; it cannot be the credentials file/);
     const store = new CredentialStore(join(dir, "fresh", "credentials"));
     store.set("token", TOKEN);
     store.set("password", PASSWORD);
@@ -398,7 +413,7 @@ test("a stored value the library would refuse fails the run with exit 1, naming 
     writeFileSync(cli.store.path, JSON.stringify({ token: ` ${TOKEN}` }), { mode: 0o600 });
     assert.equal(await run(["logincheck"], cli.deps), 1);
     const err = cli.err.join("\n");
-    assert.match(err, /The token stored in .* cannot be sent: .*destatis config set token/);
+    assert.match(err, /The token stored in .* cannot be used: .*destatis config set token/);
     assert.ok(!err.includes(TOKEN));
     assert.equal(cli.mt.calls.length, 0);
   } finally {
@@ -412,9 +427,9 @@ test("a secret piped in is read whole, one trailing newline dropped", async () =
 });
 
 test("maskCredential: a value shows its ends only from 20 characters, a password never (C7)", () => {
-  assert.equal(maskCredential("Sommer2026!x"), "****");
-  assert.equal(maskCredential("a".repeat(19)), "****");
-  assert.equal(maskCredential("abcd0123456789abwxyz"), "abcd…wxyz");
+  assert.equal(maskCredential("Sommer2026!x", "token"), "****");
+  assert.equal(maskCredential("a".repeat(19), "token"), "****");
+  assert.equal(maskCredential("abcd0123456789abwxyz", "token"), "abcd…wxyz");
   assert.equal(maskCredential(TOKEN, "token"), "0123…cdef");
   assert.equal(maskCredential("a-very-long-password-of-40-characters!!!", "password"), "****");
 });
@@ -457,7 +472,7 @@ test("an unwritable config location names the credentials file, for set and for 
     assert.match(cli.err.join("\n"), /Could not write the credentials file .*credentials: EACCES/);
     assert.doesNotMatch(cli.err.join("\n"), /Unexpected error/);
     chmodSync(parent, 0o700);
-    assert.equal(cli.store.get("token"), TOKEN, "nothing was lost");
+    assert.equal(cli.store.stored("token")?.value, TOKEN, "nothing was lost");
   } finally {
     chmodSync(cli.dir, 0o700);
     cli.cleanup();
@@ -482,7 +497,7 @@ test("config refuses -o: the value goes to stdout only, never silently to the te
       assert.deepEqual(cli.out, [], argv.join(" "));
       assert.match(cli.err.join("\n"), /ERROR \[destatis\.cli\] destatis config prints to stdout only/, argv.join(" "));
     }
-    assert.equal(cli.store.get("token"), TOKEN, "unset did not run");
+    assert.equal(cli.store.stored("token")?.value, TOKEN, "unset did not run");
     // `-o -` is stdout, as everywhere.
     cli.out.length = 0;
     assert.equal(await run(["-o", "-", "config", "get", "token", "--reveal"], cli.deps), 0);
@@ -595,12 +610,12 @@ test("set and unset take credentials.lock: a held lock fails after 2 s, a stale 
     assert.throws(() => store.set("password", PASSWORD), /Another destatis config is writing .*credentials; try again\./);
     assert.ok(waits.length > 1 && waits.reduce((a, b) => a + b, 0) >= 2000, `waited ${waits.join(",")}`);
     assert.throws(() => store.unset("username"), /Another destatis config is writing/);
-    assert.deepEqual(store.all(), { username: USERNAME });
+    assert.deepEqual(JSON.parse(readFileSync(store.path, "utf8")), { username: USERNAME });
 
     // A lock older than 30 s is left over from a crash: taken over.
     clock += 31_000;
     store.set("password", PASSWORD);
-    assert.deepEqual(store.all(), { password: PASSWORD, username: USERNAME });
+    assert.deepEqual(JSON.parse(readFileSync(store.path, "utf8")), { password: PASSWORD, username: USERNAME });
     assert.equal(existsSync(`${path}.lock`), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -615,7 +630,7 @@ test("a held lock fails config set with exit 1 and the stored values kept (C8)",
     const store = new CredentialStore(cli.store.path, { sleep: () => undefined, now: (() => { let t = Date.now(); return () => (t += 500); })() });
     assert.equal(await run(["config", "set", "password"], { ...cli.deps, credentials: () => store }), 1);
     assert.match(cli.err.join("\n"), /ERROR \[destatis\.config\] Another destatis config is writing/);
-    assert.deepEqual(cli.store.all(), { username: USERNAME });
+    assert.deepEqual(JSON.parse(readFileSync(cli.store.path, "utf8")), { username: USERNAME });
   } finally {
     cli.cleanup();
   }
@@ -703,23 +718,16 @@ test("a credential a server echoes URL-encoded is replaced in a record; inside t
   }
 });
 
-test("a password with C1 characters that a server echoes is replaced on stdout, in the escaped form stdout prints (#6)", async () => {
+test("a password with a control character, C1 included, is refused by its source and never repeated (#6)", async () => {
   for (const password of ["pass\u0085word123", "pass\u009bword123"]) {
-    const cli = makeCli({ responder: () => jsonResponse({ ...fx.loginOk, Username: USERNAME, Password: password }) });
+    const cli = makeCli({ secret: password });
     try {
-      cli.store.set("username", USERNAME);
-      cli.store.set("password", password);
-      for (const argv of [["logincheck", "--compact"], ["logincheck"]]) {
-        cli.out.length = 0;
-        assert.equal(await run(argv, cli.deps), 0, cli.err.join("\n"));
-        const out = cli.out.join("\n");
-        assert.ok(!out.includes("word123"), `${JSON.stringify(password)} ${argv.join(" ")}: ${out}`);
-        assert.match(out, /"Password": ?"\*\*\*"/);
-      }
-      // The same from the variable.
-      cli.out.length = 0;
-      assert.equal(await run(["logincheck", "--compact"], { ...cli.deps, env: { DESTATIS_USERNAME: USERNAME, DESTATIS_PASSWORD: password } }), 0);
-      assert.ok(!cli.out.join("\n").includes("word123"), cli.out.join("\n"));
+      assert.equal(await run(["config", "set", "password"], cli.deps), 2);
+      assert.equal(existsSync(cli.store.path), false);
+      assert.equal(await run(["logincheck"], { ...cli.deps, env: { DESTATIS_USERNAME: USERNAME, DESTATIS_PASSWORD: password } }), 2);
+      assert.match(cli.err.join("\n"), /The password in the environment variable DESTATIS_PASSWORD cannot be used: The value holds a control character/);
+      assert.ok(!cli.err.join("\n").includes("word123"), cli.err.join("\n"));
+      assert.equal(cli.mt.calls.length, 0);
     } finally {
       cli.cleanup();
     }
@@ -822,7 +830,7 @@ test("config set refuses a credential given with --token, --username or --passwo
         const cli = makeCli({ secret: "stdinvalue12345-abcdefgh" });
         try {
           assert.equal(await run(argv, cli.deps), 2, argv.join(" "));
-          assert.equal(cli.store.get(name), undefined, `${argv.join(" ")}: nothing stored`);
+          assert.equal(cli.store.stored(name)?.value, undefined, `${argv.join(" ")}: nothing stored`);
           const err = cli.err.join("\n");
           assert.match(err, new RegExp(`takes the name only.*${flag} is not read here.*shell history`), argv.join(" "));
           assert.ok(!err.includes(flagValue), "the flag's value is not repeated");
@@ -836,7 +844,7 @@ test("config set refuses a credential given with --token, --username or --passwo
   const env = makeCli({ secret: TOKEN, env: { DESTATIS_API_TOKEN: "envtoken-1234567" } });
   try {
     assert.equal(await run(["config", "set", "token"], env.deps), 0);
-    assert.equal(env.store.get("token"), TOKEN);
+    assert.equal(env.store.stored("token")?.value, TOKEN);
   } finally {
     env.cleanup();
   }

@@ -82,7 +82,7 @@ meaningful statement possible), `()` (limited informative value), `p`
 - **Username / password** — the account login (username ~10 chars, may be an
   email; password 10–50 chars). Required together: one without the other is
   refused before any request, by the CLI and the library alike. A token and a
-  username/password are two logins: both at once (from flags, variables or a mix) are
+  username/password are two logins: both at once (from flags, variables, files or a mix) are
   refused too, rather than one silently winning.
 - **Account-only endpoints** — `catalogue`, `metadata`, `data` and `logincheck`
   need credentials; without them GENESIS answers 401 + Code `15`, so the CLI and
@@ -93,6 +93,11 @@ meaningful statement possible), `()` (limited informative value), `p`
   the CLI and the library refuse to run instead of falling back to guest, and `--guest`
   next to a credential is refused too.
 
+- **Credential sources** — where the CLI and the MCP server look for the login, in this order, taking
+  it whole from the first that gives any of it: the command line, the environment (a variable, or its
+  `_FILE` form naming a file), `$CREDENTIALS_DIRECTORY` (systemd), the credentials file (`destatis
+  config`), which may hold a **helper** instead of a value: a command that prints it.
+
 See [DEVELOPING.md](DEVELOPING.md) for how credentials are passed on the wire and
 why redirects are not followed.
 
@@ -101,11 +106,11 @@ why redirects are not followed.
 **Log record.** Every diagnostic line the CLI writes to stderr: a timestamp, a level
 (`ERROR`, `WARN`, `INFO`) and a topic `destatis.<area>`, as text (log4j style) or with
 `--log-format jsonl` as one JSON object per line. The areas: `cli` (usage errors,
-commander's messages, unexpected errors, the warning about a credential given as a flag),
+commander's messages, unexpected errors),
 `api` (GENESIS's answers: an error status, the credentials hint, and a malformed answer —
 bad JSON, the wrong shape, an empty body, a number JSON cannot carry exactly, a login check
 that confirms nothing), `http`
-(the connection, the cleartext warning, and one WARN per retry before it waits), `config` (the credentials file) and `output`
+(the connection, the cleartext warning, and one WARN per retry before it waits), `config` (the credentials and where they are kept, a deprecated flag included) and `output`
 (the `-o` file, stdout failures, an answer too deeply nested or too large to print). A record
 is always one line; control characters in it are escaped.
 

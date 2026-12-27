@@ -323,16 +323,16 @@ test("the login: a token from DESTATIS_API_TOKEN, or a username and password fro
 
 test("the login: one login from one place; a token with a password, half a pair and an unsendable value are errors naming the variable, never the value", async () => {
   await assert.rejects(findCredentials(context({ DESTATIS_API_TOKEN: "t0123456789abcdef", DESTATIS_PASSWORD: "secret-password-1" })), /one login only/);
-  await assert.rejects(findCredentials(context({ DESTATIS_USERNAME: "TESTUSER12" })), /gives a username but no password.*Set DESTATIS_PASSWORD too/);
-  await assert.rejects(findCredentials(context({ DESTATIS_PASSWORD: "secret-password-1" })), (err: unknown) => err instanceof Error && /no username/.test(err.message) && !err.message.includes("secret-password-1"));
+  await assert.rejects(findCredentials(context({ DESTATIS_USERNAME: "TESTUSER12" })), /Set: DESTATIS_USERNAME only; the password is missing/);
+  await assert.rejects(findCredentials(context({ DESTATIS_PASSWORD: "secret-password-1" })), (err: unknown) => err instanceof Error && /Set: DESTATIS_PASSWORD only; the username is missing/.test(err.message) && !err.message.includes("secret-password-1"));
   await assert.rejects(
     findCredentials(context({ DESTATIS_API_TOKEN: "bad\ntoken-0123456789" })),
-    (err: unknown) => err instanceof Error && /^DESTATIS_API_TOKEN cannot be sent: .*Fix DESTATIS_API_TOKEN\./.test(err.message) && !err.message.includes("token-0123456789"),
+    (err: unknown) => err instanceof Error && /^The token in the environment variable DESTATIS_API_TOKEN cannot be used: /.test(err.message) && !err.message.includes("token-0123456789"),
   );
   // An environment variable wins whole: the file is not read for the missing half.
   const file = storedLogin({ password: "stored-password-1" });
   try {
-    await assert.rejects(findCredentials(context({ ...file.env, DESTATIS_USERNAME: "TESTUSER12" }, true)), /not read while a DESTATIS_\* variable is set/);
+    await assert.rejects(findCredentials(context({ ...file.env, DESTATIS_USERNAME: "TESTUSER12" }, true)), /not read while a flag, a variable or a mounted file gives a credential/);
   } finally {
     file.done();
   }
@@ -344,7 +344,7 @@ test("the login: no variable, the credentials file (bin only); a file others can
     assert.equal((await findCredentials(context(file.env, false)).catch((err: Error) => err.message)).toString().includes("No GENESIS login"), true, "a test (credentialsFile false) never reads it");
     const found = await findCredentials(context(file.env, true));
     assert.deepEqual(found.clientOptions, { token: "stored-token-0123456789abcdef01" });
-    assert.equal(found.source, `the GENESIS token stored in ${file.path} (destatis config)`);
+    assert.equal(found.source, `the GENESIS token from ${file.path}`);
   } finally {
     file.done();
   }
@@ -396,6 +396,6 @@ test("a username and password echoed by GENESIS never reach a result, an error o
 test("the login: a password with surrounding spaces no header can carry is refused, not trimmed into another password", async () => {
   await assert.rejects(
     findCredentials(context({ DESTATIS_USERNAME: "TESTUSER12", DESTATIS_PASSWORD: " padded-password " })),
-    (err: unknown) => err instanceof Error && /^DESTATIS_PASSWORD cannot be sent: has leading or trailing whitespace/.test(err.message) && !err.message.includes("padded-password"),
+    (err: unknown) => err instanceof Error && /^The password in the environment variable DESTATIS_PASSWORD cannot be used: Value has leading or trailing whitespace/.test(err.message) && !err.message.includes("padded-password"),
   );
 });

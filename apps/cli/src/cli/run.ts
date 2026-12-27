@@ -6,7 +6,7 @@ import { CommanderError, type Command } from "commander";
 import { buildProgram, defaultDeps } from "./program.js";
 import { escapeControlChars } from "./shared.js";
 import { OutputError, OutputTargetError, logOf, type CliDeps } from "./io.js";
-import { CredentialsFileError } from "./credentials.js";
+import { CredentialsError } from "./credentials.js";
 import { DEFAULT_LOG_FORMAT, LOG_PROGRAM, createLogger, logFormatFromArgv, type LogFormat, type Logger } from "./log.js";
 import {
   DestatisApiError,
@@ -343,14 +343,14 @@ export function redactionFor(argv: readonly string[], env: Record<string, string
  * print: `io.out` is redacted, and the log (`deps.log`) replaces them in each record's
  * message before formatting it, then writes to the raw `io.err`, so the frame is never
  * touched. `io.err` itself is redacted too, for anything that writes to stderr without
- * the log. The returned deps' `redact` adds a secret later (`Redaction.addSecret`).
+ * the log. The returned deps' `addSecret` adds a secret later (`Redaction.addSecret`).
  */
 export function withRedactedOutput(deps: CliDeps, argv: readonly string[]): CliDeps {
   const redaction = redactionFor(argv, deps.env ?? process.env);
   const { out, err } = deps.io;
   return {
     ...deps,
-    redact: redaction.addSecret,
+    addSecret: redaction.addSecret,
     io: { ...deps.io, out: (text) => out(redaction.out(text)), outRaw: deps.io.outRaw ?? out, err: (text) => err(redaction.err(text)) },
     log: createLogger({
       format: logFormatFromArgv(argv),
@@ -386,7 +386,7 @@ function areaOf(err: DestatisError): string {
   if (err instanceof OutputError) return "output";
   if (err instanceof DestatisNetworkError) return "http";
   if (err instanceof DestatisParseError) return "api";
-  if (err instanceof CredentialsFileError) return "config";
+  if (err instanceof CredentialsError) return "config";
   return "cli";
 }
 
@@ -396,7 +396,7 @@ export async function run(argv: string[], deps: CliDeps = defaultDeps): Promise<
   // program name is dropped, so both work (no command is named like the program).
   if (argv[0] === LOG_PROGRAM) argv = argv.slice(1);
   // The log replaces the secrets of the run in every message, in either format —
-  // including a credential that `action()` adds later through `deps.redact`.
+  // including a credential that `action()` adds later through `deps.addSecret`.
   deps = withRedactedOutput(deps, argv);
   try {
     // buildProgram is inside the try: seeding env credentials validates them and
@@ -448,14 +448,14 @@ export async function run(argv: string[], deps: CliDeps = defaultDeps): Promise<
       if (err.isAuthError && err.credentialsSent === true) {
         log.info(
           "api",
-          "check your credentials (--token or --username/--password, their DESTATIS_* variables, " +
+          "check your credentials (the flags, the DESTATIS_* variables, a mounted file, " +
             "or the stored ones: `destatis config list`; `destatis config set token` replaces one).",
         );
       } else if (err.isAuthError && err.credentialsSent === false) {
         log.info(
           "api",
-          "GENESIS refused the request without credentials. Set --token (env DESTATIS_API_TOKEN) " +
-            "or --username/--password (env DESTATIS_USERNAME / DESTATIS_PASSWORD), or store them once " +
+          "GENESIS refused the request without credentials. Set DESTATIS_API_TOKEN, or DESTATIS_USERNAME " +
+            "and DESTATIS_PASSWORD, or store them once " +
             "with `destatis config set token` (or `username` and `password`).",
         );
       }

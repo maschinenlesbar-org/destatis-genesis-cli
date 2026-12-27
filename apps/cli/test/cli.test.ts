@@ -51,7 +51,7 @@ test("a command without credentials and without --guest exits 2, naming both way
       assert.equal(cli.mt.calls.length, 0);
       assert.match(
         untimed(cli.err.join("\n")),
-        /^ERROR \[destatis\.cli\] No credentials\. Set --token \(env DESTATIS_API_TOKEN\) or --username\/--password \(env DESTATIS_USERNAME \/ DESTATIS_PASSWORD\), store them once with `destatis config set token` \(or `username` and `password`\), or pass --guest/,
+        /^ERROR \[destatis\.cli\] No credentials\. Set DESTATIS_API_TOKEN, or DESTATIS_USERNAME and DESTATIS_PASSWORD \(or pass --token-stdin, or --username with --password-stdin\), store them once with `destatis config set token` \(or `username` and `password`\), or pass --guest/,
       );
     }
   }
@@ -95,7 +95,7 @@ test("a malformed credential variable still fails find without --guest (no fallb
   const code = await run(["find", "Bev"], cli.deps);
   assert.equal(code, 2);
   assert.equal(cli.mt.calls.length, 0);
-  assert.match(cli.err.join("\n"), /Environment variable DESTATIS_API_TOKEN has leading or trailing whitespace/);
+  assert.match(cli.err.join("\n"), /The token in the environment variable DESTATIS_API_TOKEN cannot be used: Value has leading or trailing whitespace/);
 });
 
 test("--guest find runs as the GENESIS guest user and sends no credential header", async () => {
@@ -114,7 +114,7 @@ test("only one of --username/--password exits 2 before any request", async () =>
   const code = await run(["catalogue", "tables", "--username", "USER123456"], cli.deps);
   assert.equal(code, 2);
   assert.equal(cli.mt.calls.length, 0);
-  assert.match(cli.err.join("\n"), /BOTH --username and --password/);
+  assert.match(cli.err.join("\n"), /A login is a username and a password, or a token\. Set: --username only; the password is missing\./);
 });
 
 test("--token sends the token in the username header", async () => {
@@ -127,12 +127,12 @@ test("--token sends the token in the username header", async () => {
   assert.equal(bodyOf(req).get("selection"), "124*");
 });
 
-test("a credential passed via --token warns to stderr, recommending the env var (GEN-01)", async () => {
+test("a secret passed via --token still works and warns that the flag goes away, naming what to use instead (GEN-01)", async () => {
   const cli = makeCli(() => jsonResponse(fx.tablesList));
   const code = await run([...TOKEN, "catalogue", "tables", "124*"], cli.deps);
   assert.equal(code, 0);
   const errText = cli.err.join("\n");
-  assert.match(untimed(errText), /^WARN  \[destatis\.cli\] credential\(s\) passed on the command line are visible in the process list/m);
+  assert.match(untimed(errText), /^WARN  \[destatis\.config\] --token is deprecated and will be removed .*Use --token-stdin, DESTATIS_API_TOKEN, DESTATIS_API_TOKEN_FILE or `destatis config set token`/m);
   assert.match(errText, /DESTATIS_API_TOKEN/);
   // The credential value itself is never printed.
   assert.doesNotMatch(errText, /0123456789abcdef/);
@@ -144,7 +144,7 @@ test("a credential from the environment does NOT trigger the argv warning (GEN-0
   });
   const code = await run(["find", "Bevölkerung"], cli.deps);
   assert.equal(code, 0);
-  assert.doesNotMatch(cli.err.join("\n"), /visible in the process list/);
+  assert.doesNotMatch(cli.err.join("\n"), /WARN|deprecated/);
 });
 
 test("DESTATIS_API_TOKEN from the environment seeds the credential", async () => {
@@ -184,7 +184,7 @@ test("a token together with a username or password, from any source, is a usage 
     assert.equal(code, 2, label);
     assert.equal(cli.mt.calls.length, 0, label);
     const err = untimed(cli.err.join("\n"));
-    assert.ok(err.includes(`ERROR [destatis.cli] A token cannot be combined with a username/password (set: ${named}).`), `${label}\n${err}`);
+    assert.ok(err.includes(`ERROR [destatis.cli] A token cannot be combined with a username/password (set: ${named}): one login only.`), `${label}\n${err}`);
     assert.doesNotMatch(err, /flagpass|envpass1|0123456789abcdef/);
   }
 });
@@ -234,7 +234,7 @@ test("a control character in an env credential is rejected before any request (G
   const code = await run(["catalogue", "tables", "124"], cli.deps);
   assert.equal(code, 2);
   assert.equal(cli.mt.calls.length, 0);
-  assert.match(cli.err.join("\n"), /DESTATIS_API_TOKEN contains control characters/);
+  assert.match(cli.err.join("\n"), /The token in the environment variable DESTATIS_API_TOKEN cannot be used: The value holds a control character/);
 });
 
 test("non-Latin-1 characters in --user-agent, --token or an env password are usage errors", async () => {
@@ -244,7 +244,7 @@ test("non-Latin-1 characters in --user-agent, --token or an env password are usa
     [
       ["logincheck"],
       { DESTATIS_USERNAME: "testuser", DESTATIS_PASSWORD: "s3cr3t€pw" },
-      /Environment variable DESTATIS_PASSWORD contains characters outside Latin-1/,
+      /The password in the environment variable DESTATIS_PASSWORD cannot be used: Value contains characters outside Latin-1/,
     ],
   ] as const) {
     const cli = makeCli(() => jsonResponse(fx.loginOk), { ...env });
@@ -274,7 +274,7 @@ test("a blank --token/--username/--password/--user-agent is a usage error, not a
     const code = await run(argv, cli.deps);
     assert.equal(code, 2, argv.join(" "));
     assert.equal(cli.mt.calls.length, 0);
-    assert.match(cli.err.join("\n"), /Expected a non-empty value/);
+    assert.match(cli.err.join("\n"), /Expected a non-empty value|option '--(token|username)' is invalid: The value is empty\./);
   }
 });
 
@@ -282,7 +282,7 @@ test("a credential with surrounding whitespace is rejected, not silently trimmed
   const flag = makeCli(() => jsonResponse(fx.loginOk));
   assert.equal(await run(["--username", "u", "--password", " p ", "logincheck"], flag.deps), 2);
   assert.equal(flag.mt.calls.length, 0);
-  assert.match(flag.err.join("\n"), /--password <pass>' is invalid: Value has leading or trailing whitespace/);
+  assert.match(flag.err.join("\n"), /'--password' is invalid: Value has leading or trailing whitespace/);
   assert.doesNotMatch(flag.err.join("\n"), / p /);
 
   const env = makeCli(() => jsonResponse(fx.loginOk), {
@@ -293,7 +293,7 @@ test("a credential with surrounding whitespace is rejected, not silently trimmed
   assert.equal(env.mt.calls.length, 0);
   assert.match(
     env.err.join("\n"),
-    /Environment variable DESTATIS_PASSWORD has leading or trailing whitespace/,
+    /The password in the environment variable DESTATIS_PASSWORD cannot be used: Value has leading or trailing whitespace/,
   );
   assert.doesNotMatch(env.err.join("\n"), /pass with spaces/);
 });
@@ -383,7 +383,7 @@ test("a guest find refused with 401 + Code 15 hints that credentials are needed"
   const code = await run(["--guest", "find", "x"], cli.deps);
   assert.equal(code, 1);
   const errText = cli.err.join("\n");
-  assert.match(untimed(errText), /^INFO  \[destatis\.api\] GENESIS refused the request without credentials\. Set --token/m);
+  assert.match(untimed(errText), /^INFO  \[destatis\.api\] GENESIS refused the request without credentials\. Set DESTATIS_API_TOKEN, or DESTATIS_USERNAME and DESTATIS_PASSWORD/m);
   assert.doesNotMatch(errText, /check your credentials/);
 });
 

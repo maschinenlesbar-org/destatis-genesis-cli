@@ -34,13 +34,17 @@ GENESIS needs a personal account: a token, or a username and password
 at the first tool call, from:
 
 1. its environment (what an MCP client's config sets): `DESTATIS_API_TOKEN`, or
-   `DESTATIS_USERNAME` and `DESTATIS_PASSWORD`;
-2. else the login stored with `destatis config set token` (or `username` and `password`; the
+   `DESTATIS_USERNAME` and `DESTATIS_PASSWORD`; each also with `_FILE`
+   (`DESTATIS_API_TOKEN_FILE`), naming a file that holds it;
+2. files named `token`, `username`, `password` in `$CREDENTIALS_DIRECTORY` (systemd's
+   `LoadCredential=`);
+3. the login stored with `destatis config set token` (or `username` and `password`; the
    CLI's credentials file, `$XDG_CONFIG_HOME/destatis-genesis/credentials`, else
-   `~/.config/destatis-genesis/credentials`; a file others can read is refused, naming the fix).
+   `~/.config/destatis-genesis/credentials`; a file others can read is refused, naming the fix). A stored
+   helper command is run by the server too, without a terminal to ask on.
 
 One login from one place: a token together with a username or password, half a pair, or one part
-from the environment and the other from the file is refused, naming what to change. One INFO
+from the environment and the other from a later source is refused, naming what to change. One INFO
 record on stderr says where the login came from, never a value; the token, username and password
 are replaced with `***` in every log record, result and error (a value shorter than 16 characters,
 such as a username, only where it stands whole: the username `Bund` leaves "Bundesländer" in the
@@ -77,6 +81,27 @@ claude mcp add destatis -- docker run -i --rm --read-only --cap-drop ALL --secur
 To give the login in the entry rather than the credentials file, add
 `"env": { "DESTATIS_API_TOKEN": "…" }`. With the image, pass it through: `docker run -i --rm --read-only --cap-drop ALL --security-opt no-new-privileges -e
 DESTATIS_API_TOKEN ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest`.
+
+A `_FILE` variable keeps the login out of the client's config and of `docker inspect`. With Docker
+Compose, over HTTP (see below for the bearer token):
+
+```yaml
+services:
+  destatis-mcp:
+    image: ghcr.io/maschinenlesbar-org/destatis-genesis-mcp:latest
+    command: ["--transport", "http", "--host", "0.0.0.0", "--allowed-hosts", "localhost,127.0.0.1", "--auth-token-file", "/run/secrets/mcp-token"]
+    ports: ["127.0.0.1:3000:3000"]
+    user: "1000:1000"           # the owner of the two files (`id -u`, `id -g`)
+    read_only: true
+    environment:
+      DESTATIS_API_TOKEN_FILE: /run/secrets/genesis-token
+    secrets: [genesis-token, mcp-token]
+secrets:
+  genesis-token:
+    file: ./genesis-token.txt   # your GENESIS token
+  mcp-token:
+    file: ./mcp-token.txt       # the bearer token, mode 600
+```
 
 **Over HTTP** (Streamable HTTP, one endpoint `POST /mcp`) the server calls GENESIS with your
 account for whoever reaches it, so it **refuses to start without `--auth-token-file <path>`** and

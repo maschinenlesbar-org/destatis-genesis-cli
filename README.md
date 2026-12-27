@@ -61,7 +61,8 @@ describe an object's dimensions and time span, and browse codes by pattern, on s
 HTTP. The tools handle the skills' traps: "nothing found" answered as success (the tools say
 whether the code doesn't exist or the selection excluded everything), value symbols that are not 0,
 tables too large for a direct fetch. The server takes your login from `DESTATIS_API_TOKEN` (or
-`DESTATIS_USERNAME` and `DESTATIS_PASSWORD`), else the one stored with `destatis config set`, never
+`DESTATIS_USERNAME` and `DESTATIS_PASSWORD`; each also as `_FILE`), from systemd's
+`$CREDENTIALS_DIRECTORY`, or as stored with `destatis config set`, never
 from its command line; over HTTP it requires a bearer token (`--auth-token-file`), so your account
 never becomes an open endpoint. Setup for Claude Code, Claude Desktop and VS Code:
 [MCP.md](https://github.com/maschinenlesbar-org/destatis-genesis-cli/blob/main/MCP.md).
@@ -80,82 +81,74 @@ GENESIS needs a **free registered account** — register at
 **either** a personal **API token** *or* your **username + password**. No
 credential is bundled with this tool.
 
-| How | Flag | Env var |
-|-----|------|---------|
-| Token (recommended) | `--token <t>` | `DESTATIS_API_TOKEN` |
-| Username + password | `--username <u>` / `--password <p>` | `DESTATIS_USERNAME` / `DESTATIS_PASSWORD` |
+The CLI looks for the login in this order, and takes it whole from the first source that gives any of it:
+*command line > environment variable or its `_FILE` > `$CREDENTIALS_DIRECTORY` > credentials file > none*.
 
-Precedence per field is **flag > env var**, so `--username` combines with
-`DESTATIS_PASSWORD`; a stored login (`destatis config`, below) comes after both. Use
-**one** login: a token together with a username or password — from flags, variables
-or a mix, e.g. `DESTATIS_API_TOKEN` set while you pass
-`--username`/`--password` — is refused (exit 2, naming where each came from, never the
-values) instead of one silently winning. Unset the other one. The library refuses the
-same combination (`DestatisValidationError`).
+- **On the command line**: `--token-stdin`, or `--username <u>` with `--password-stdin`; the secret is
+  read from stdin, one trailing line break dropped (`pass show genesis | destatis --username me
+  --password-stdin logincheck`). `--token <t>` and `--password <p>` still work, but are **deprecated**: a
+  secret in an argument is visible in `ps` and kept in the shell history. They log a `WARN` record of
+  `destatis.config` and go away in the next minor release.
+- **In the environment**: `DESTATIS_API_TOKEN`, or `DESTATIS_USERNAME` and `DESTATIS_PASSWORD`; each also with
+  `_FILE` (`DESTATIS_PASSWORD_FILE`), naming a file that holds it (Docker's and Kubernetes' secrets).
+  Setting a variable and its `_FILE` is a usage error (exit `2`); a blank variable counts as unset.
+- **From systemd**: files named `token`, `username`, `password` in `$CREDENTIALS_DIRECTORY`
+  (`LoadCredential=password:<path>`).
+- **Stored once**, in a credentials file of its own:
+
+```bash
+destatis config set token            # typed at a prompt without echo, or piped in
+destatis config set username         # or a username and a password
+destatis config set password
+destatis config get token            # masked: 0123…cdef (--reveal prints it whole)
+destatis config list                 # what is stored, and where
+destatis config unset token
+```
+
+`config set` never takes the value from the command line. The file is
+`$XDG_CONFIG_HOME/destatis-genesis/credentials`, else `~/.config/destatis-genesis/credentials`: mode 0600 in a directory
+of mode 0700, replaced atomically by one writer at a time (`credentials.lock` beside it; a second
+`config set` waits up to 2 s, then fails with exit `1` and changes nothing). A link, another user's
+file or one others can read is refused (exit `1`), naming the fix. `get`, `list` and the record of
+`set` show a value masked: a token as `0123…cdef`, a password never (`****`), and any value below 20
+characters as `****` too. `destatis config` prints to stdout only: `-o` is refused.
+
+The file holds the login in plain text. To keep a secret in a password manager instead, store a
+command that prints it:
+
+```bash
+destatis config set password --helper 'pass show genesis'
+```
+
+The command runs through `/bin/sh` each time the login is needed: the first line it prints is the
+value, it has 60 seconds, and its own prompt can show on the terminal. `config get` and `config list`
+show the command, not the value (`config get --reveal` runs it). Not on Windows. Nothing here asks a
+password manager or keychain by itself.
+
+Use **one** login: a token together with a username or password — from flags, variables, files or a
+mix, e.g. `DESTATIS_API_TOKEN` set while you pass `--username` — is refused (exit 2, naming where each came
+from, never the values) instead of one silently winning, and so is half a pair. `--username` goes with
+a password from the environment, but a login is never pieced together from the run and a later source:
+a stored password does not complete a `DESTATIS_USERNAME`. The library refuses the same combinations
+(`DestatisValidationError`).
 
 **Without an account, say so: `--guest`.** `destatis --guest find …` searches as
 GENESIS's guest user `GAST`; `catalogue`, `metadata`, `data` and `logincheck` need an
 account and refuse `--guest` (exit 2). There is no silent fallback: a command run with
 neither credentials nor `--guest` exits 2 naming both ways, and `--guest` together with
-a credential — a flag, or a set `DESTATIS_*` variable — exits 2 too. `destatis hello`
+a credential — a flag, or a set `DESTATIS_*` variable (`_FILE` too) — exits 2 too; stored ones are not read. `destatis hello`
 sends no credentials and needs neither. Credentials are sent exactly as given: a
-blank credential flag, or one with leading or trailing whitespace (which an HTTP
-header cannot carry), is refused with exit 2; a blank env var counts as unset. A
+blank credential flag, a control character, or leading or trailing whitespace (which an HTTP
+header cannot carry) is refused with exit 2 — exit 1 for a stored one; spaces inside a password are
+fine. A
 malformed variable fails only a command that uses it: `--help`, `--version` and
 `destatis hello` always work, and a flag overrides the variable.
 No message repeats a credential: the CLI prints `***` in place of the token,
-username and password (from flags, env vars or the credentials file) and of any
+username and password (from any source) and of any
 `user:pass@` in a URL, wherever they would appear — a usage error, an unknown command, the server's echo.
 In the data on stdout a credential the server echoes is replaced only as a whole value
 (`"Username": "***"`), never inside other text, so a short password such as `2023`
 cannot change a year in a table; `-o` writes the answer as the server sent it.
-
-> **Prefer the environment variables.** A credential passed as a `--token` /
-> `--username` / `--password` **flag** is visible in the process table (`ps`,
-> `/proc`) to other local users and is persisted in your shell history — the
-> account *password* is especially sensitive. The CLI prints a one-line stderr
-> warning when it detects a flag-supplied credential. Set the env var instead (it
-> takes effect whenever the corresponding flag is absent), or store the login once
-> with `destatis config set` (below).
-
-```bash
-export DESTATIS_API_TOKEN="your-32-char-token"
-```
-
-**Or store it once**, in a credentials file of its own (the same mechanism as
-[openka-cli](https://github.com/maschinenlesbar-org/openka-cli)'s `ka config`):
-
-```bash
-destatis config set token                          # typed at a prompt, without echo
-destatis config set username                       # or a login: username …
-destatis config set password                       # … and password
-pass show genesis | destatis config set password   # or piped in
-destatis config get token                          # masked: 0123…cdef (--reveal prints it whole)
-destatis config list                               # what is stored, and where
-destatis config unset token
-```
-
-The value is never taken from the command line, so it reaches neither shell history
-nor `ps`. The file is `$XDG_CONFIG_HOME/destatis-genesis/credentials` (else
-`~/.config/destatis-genesis/credentials`): mode 0600 in a directory of mode 0700,
-replaced atomically by one writer at a time (`credentials.lock` beside it; a second
-`config set` waits up to 2 s, then fails with exit 1 and changes nothing), and not read at all while anyone else could read it. A value is
-stored exactly as given — spaces inside a password are fine; a blank value, a line
-break or leading/trailing whitespace is refused (exit 2). The file is consulted only
-when no flag and no `DESTATIS_*` variable gives **any** credential, and then as a
-whole: one login is never pieced together from the file and a flag or variable, so a
-stored password does not complete a `DESTATIS_USERNAME` (the error names the half that
-was set, and the stored login it set aside). The file's own login follows
-the same rules — a stored token next to a stored username or password, or half a
-pair, exits 2. `--guest` and `destatis hello` don't read it; a stored value read is
-redacted from everything printed, like a flag's. `get`, `list` and the record `set`
-logs show a value masked: a token as `0123…cdef`, a password never (`****`), and any
-value below 20 characters as `****` too. `destatis config` prints to stdout only: `-o`
-is refused (redirect stdout instead), so a value never lands on the terminal when a
-file was asked for.
-
-Precedence is **flags > `DESTATIS_*` variables** (per field) **> the credentials file >
-none**.
 
 **Base URL.** `--base-url` (default `https://genesis.destatis.de`) points the CLI
 at another GENESIS host. A plain `http:` base URL on a remote host gets one
@@ -186,10 +179,9 @@ codes, cubes, `selection` wildcards, `Status.Code` values).
 
 Errors and diagnostics go to stderr, so piping stdout into `jq` stays clean. Each line
 on stderr is a **log record**: a timestamp (UTC), a level (`ERROR`, `WARN`, `INFO`) and a
-topic, the program and the area it comes from (`destatis.cli` for usage errors and the
-credentials-on-the-command-line warning, `destatis.api` for GENESIS's answers, a
+topic, the program and the area it comes from (`destatis.cli` for usage errors, `destatis.api` for GENESIS's answers, a
 malformed one included, and the credentials hint, `destatis.http` for the connection, `destatis.config` for the
-credentials file, `destatis.output` for the `-o` file and stdout — each with its
+credentials and where they are kept (the warning about a deprecated flag too), `destatis.output` for the `-o` file and stdout — each with its
 successes and its failures). An error about an answer names the request (`POST <url>: the
 answer is not valid JSON`). Text in an answer is never changed silently: bytes that are not
 valid in its charset and half characters (lone surrogates) are replaced with U+FFFD, so the
@@ -202,7 +194,7 @@ ends in `… (N more characters)`:
 
 ```text
 2026-10-09T14:03:12.481Z ERROR [destatis.api] GENESIS status 2 (ERROR) / HTTP 404 for POST https://genesis.destatis.de/genesisWS/rest/2020/metadata/table: Ein Fehler ist aufgetreten. (…)
-2026-10-09T14:03:12.483Z INFO  [destatis.api] check your credentials (--token or --username/--password, …)
+2026-10-09T14:03:12.483Z INFO  [destatis.api] check your credentials (the flags, the DESTATIS_* variables, …)
 ```
 
 ```bash

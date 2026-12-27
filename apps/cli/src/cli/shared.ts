@@ -6,7 +6,8 @@ import { constants } from "node:buffer";
 import type { Command } from "commander";
 import { InvalidArgumentError } from "commander";
 import { OutputError, OutputTargetError, isDirectoryMessage, logOf, reasonOf, refuseOverwrite, type CliDeps, type FileState } from "./io.js";
-import { CredentialsFileError } from "./credentials.js";
+import { CREDENTIALS, chooseLogin } from "./credentials.js";
+import { resolveLogin } from "./login.js";
 import { pidsProblem, responseCapFor } from "./limits.js";
 import { cleartextProblem, DEFAULT_BASE_URL, isBidiControl, type RawResponse, type RetryEvent } from "@maschinenlesbar.org/destatis-genesis-client/internal/engine";
 import type { DestatisClientOptions } from "@maschinenlesbar.org/destatis-genesis-client/internal/client";
@@ -15,10 +16,7 @@ import {
   BASE_URL_USERINFO_PROBLEM,
   GUEST_WITH_CREDENTIALS_PROBLEM,
   NO_CREDENTIALS_PROBLEM,
-  TOKEN_WITH_LOGIN_PROBLEM,
   baseUrlProblem,
-  CREDENTIAL_PAIR_PROBLEM,
-  credentialProblem,
   CREDENTIALS_REQUIRED_PROBLEM,
   headerValueProblem,
   intRangeProblem,
@@ -122,7 +120,7 @@ export function parseList(value: string): string {
 export function parseBaseUrl(value: string): string {
   const reason = baseUrlProblem(value);
   if (reason === BASE_URL_USERINFO_PROBLEM) {
-    throw new InvalidArgumentError(`${reason} Use --token or --username/--password.`);
+    throw new InvalidArgumentError(`${reason} Use --token-stdin, or --username with --password-stdin.`);
   }
   if (reason !== undefined) throw new InvalidArgumentError(reason);
   return value;
@@ -139,32 +137,6 @@ export function parseHeaderValue(value: string): string {
 }
 
 /**
- * commander value-parser for a credential (`--token`, `--username`,
- * `--password`, and the env vars): the library's `credentialProblem` — a valid
- * header value with no leading or trailing whitespace. A blank credential flag
- * is refused too (a blank `--token ""` silently cancelled a valid env token).
- */
-export function parseCredential(value: string): string {
-  return check(value, credentialProblem);
-}
-
-/**
- * Build the commander value-parser for a secret flag (`--token`, `--username`,
- * `--password`): the library's `credentialProblem`, like {@link parseCredential},
- * but a rejection never repeats the value. Commander words an `InvalidArgumentError`
- * as `option '--password <pass>' argument '<the value>' is invalid`, which put a
- * password pasted with a trailing space on stderr; this parser throws a
- * `DestatisUsageError` naming the flag and the reason only (exit 2 all the same).
- */
-export function parseSecret(flags: string): (value: string) => string {
-  return (value: string) => {
-    const reason = credentialProblem(value);
-    if (reason !== undefined) throw new DestatisUsageError(`option '${flags}' is invalid: ${reason}`);
-    return value;
-  };
-}
-
-/**
  * Build a commander value-parser for an integer constrained to [min, max]: the
  * string is parsed here, the range is the library's rule (`intRangeProblem`).
  */
@@ -175,9 +147,6 @@ export function parseBoundedInt(min: number, max: number): (value: string) => nu
 
 export interface GlobalOptions {
   baseUrl?: string;
-  token?: string;
-  username?: string;
-  password?: string;
   guest?: boolean;
   language?: Language;
   pagelength?: number;
@@ -190,161 +159,21 @@ export interface GlobalOptions {
   force?: boolean;
 }
 
-/** A non-blank string option value, unchanged; undefined otherwise. */
-function nonBlank(value: string | undefined): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-}
+/** The login a run sends, or nothing. */
+export type Login = Pick<DestatisClientOptions, "token" | "username" | "password">;
 
-/** Credentials resolved from the global options (flags already seeded from env). */
-export interface ResolvedCredentials {
-  token?: string;
-  username?: string;
-  password?: string;
-  /** True when a usable credential (a token, or a username+password pair) is present. */
-  present: boolean;
-}
-
-/** Which credential options were given as flags on the command line (not seeded from env). */
-export interface CredentialSources {
-  token?: boolean;
-  username?: boolean;
-  password?: boolean;
-}
-
-/**
- * Resolve the credential options (flags already seeded from env) into a normalized
- * form. Per field a flag beats its variable — so `--username` combines with
- * `DESTATIS_PASSWORD` — and a blank variable counts as unset. Nothing else is
- * picked: every credential set, from any source, is passed on, and the library
- * decides — a token together with a username or password is refused
- * (`TOKEN_WITH_LOGIN_PROBLEM`), and so is half a pair; {@link action} rewords both.
- * No credentials at all is allowed here — without `--guest` the library refuses
- * that too. (`fromCli` is no longer used; kept so callers compile.)
- */
-export function resolveCredentials(
-  global: GlobalOptions,
-  _fromCli: CredentialSources = {},
-): ResolvedCredentials {
-  const token = nonBlank(global.token);
-  const username = nonBlank(global.username);
-  const password = nonBlank(global.password);
-  return {
-    ...(token !== undefined ? { token } : {}),
-    ...(username !== undefined ? { username } : {}),
-    ...(password !== undefined ? { password } : {}),
-    present: token !== undefined || (username !== undefined && password !== undefined),
-  };
-}
-
-/** The environment variable each credential option is seeded from (program.ts). */
-export const CREDENTIAL_ENV_VARS = {
-  token: "DESTATIS_API_TOKEN",
-  username: "DESTATIS_USERNAME",
-  password: "DESTATIS_PASSWORD",
-} as const;
-
-/**
- * Check the credential values a command is about to use that came from an
- * environment variable. Env values are seeded via setOptionValueWithSource, which
- * does NOT run commander's value-parsers, so they are checked here, with the
- * library's `credentialProblem`, and only when used: help, `--version` and `hello`
- * never fail on a variable, and neither does a run whose flag overrides it (flag >
- * env var). A rejection (control characters, characters above U+00FF,
- * leading/trailing whitespace) is a usage error (exit 2) naming the variable —
- * never its value — instead of reaching Node's HTTP layer as an opaque
- * ERR_INVALID_CHAR "Unexpected error".
- */
-export function checkEnvCredentials(creds: ResolvedCredentials, sources: Record<keyof typeof CREDENTIAL_ENV_VARS, string | undefined>): void {
-  for (const key of ["token", "username", "password"] as const) {
-    const value = creds[key];
-    if (value === undefined || sources[key] !== "env") continue;
-    const reason = credentialProblem(value);
-    if (reason !== undefined) {
-      throw new DestatisUsageError(reason.replace(/^Value/, `Environment variable ${CREDENTIAL_ENV_VARS[key]}`));
-    }
-  }
-}
+/** How to give one run the login, for the same messages. */
+const GIVE_CREDENTIALS_HINT =
+  "Set DESTATIS_API_TOKEN, or DESTATIS_USERNAME and DESTATIS_PASSWORD (or pass --token-stdin, or --username with --password-stdin)";
 
 /** How to store the login once, as the messages that ask for credentials name it. */
 export const STORE_CREDENTIALS_HINT = "store them once with `destatis config set token` (or `username` and `password`)";
 
 /** The usage error for a run with neither credentials nor `--guest` (no silent guest access). */
 export const NO_CREDENTIALS_MESSAGE =
-  "No credentials. Set --token (env DESTATIS_API_TOKEN) or --username/--password " +
-  `(env DESTATIS_USERNAME / DESTATIS_PASSWORD), ${STORE_CREDENTIALS_HINT}, or pass --guest to run without an account ` +
+  `No credentials. ${GIVE_CREDENTIALS_HINT}, ${STORE_CREDENTIALS_HINT}, or pass --guest to run without an account ` +
   "(guest access covers `find` only). A free account is available at https://www-genesis.destatis.de.";
 
-/** The value source `action()` gives a credential read from the credentials file. */
-const FILE_SOURCE = "file";
-
-/**
- * Where each set credential came from, as the user would name it: `--token`,
- * `DESTATIS_API_TOKEN`, or `the stored token` (the credentials file).
- */
-function credentialSourceNames(
-  creds: ResolvedCredentials,
-  sources: Partial<Record<keyof typeof CREDENTIAL_ENV_VARS, string | undefined>>,
-): string[] {
-  return (["token", "username", "password"] as const)
-    .filter((key) => creds[key] !== undefined)
-    .map((key) =>
-      sources[key] === "env" ? CREDENTIAL_ENV_VARS[key] : sources[key] === FILE_SOURCE ? `the stored ${key}` : `--${key}`,
-    );
-}
-
-/**
- * The login from the credentials file (`destatis config`), for a run whose flags and
- * `DESTATIS_*` variables give no credential at all: `undefined` when `deps` has no
- * store (tests that don't ask for one) or the file holds none of the three. Read here
- * and only here, so a problem with the file (a link, mode 644, broken JSON — a
- * `DestatisError`, exit 1) never stands in the way of a login given another way.
- * What it holds is passed on as it is, like flags and variables: a token next to a
- * username or password, or half a pair, is the library's error, reworded by
- * `createClient`. A stored value the library would refuse (hand-edited into the file)
- * is an error naming the credential and the fix, never its value. Every value read
- * is added to the run's redaction (`deps.redact`): the server may echo it back.
- */
-function storedCredentials(deps: CliDeps): ResolvedCredentials | undefined {
-  if (deps.credentials === undefined) return undefined;
-  const store = deps.credentials();
-  const all = store.all();
-  const picked: GlobalOptions = {};
-  for (const key of ["token", "username", "password"] as const) {
-    const value = nonBlank(all[key]);
-    if (value === undefined) continue;
-    const reason = credentialProblem(value);
-    if (reason !== undefined) {
-      throw new CredentialsFileError(
-        `The ${key} stored in ${store.path} cannot be sent: ${reason} Replace it: destatis config set ${key}`,
-      );
-    }
-    deps.redact?.(value);
-    picked[key] = value;
-  }
-  if (picked.token === undefined && picked.username === undefined && picked.password === undefined) return undefined;
-  return resolveCredentials(picked);
-}
-
-/**
- * Whether the credentials file holds any part of a login, for a message about a half
- * login given another way: the user who stored one believes it is in effect. Only the
- * names are looked at; a file that cannot be read counts as holding none (the run
- * fails on the half login anyway, and the file is not what it needed).
- */
-function holdsStoredLogin(deps: CliDeps): boolean {
-  if (deps.credentials === undefined) return false;
-  try {
-    return deps.credentials().names().some((name) => name === "token" || name === "username" || name === "password");
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Build the client, rewording the library's credential errors (a token with a
- * login, a half pair, no access mode, guest with credentials) with the flags and
- * env vars — naming where each credential came from, never its value.
- */
 /** `HTTP 503 from host: retry 1 of 3 in 2 s` (host only; whole seconds, ms under 1 s). */
 export function retryMessage(event: RetryEvent): string {
   let host: string;
@@ -358,42 +187,14 @@ export function retryMessage(event: RetryEvent): string {
   return `${why} from ${host}: retry ${event.retry} of ${event.maxRetries} in ${wait}`;
 }
 
-function createClient(
-  deps: CliDeps,
-  options: DestatisClientOptions,
-  setBy: readonly string[] = [],
-  fromFile = false,
-): ReturnType<CliDeps["createClient"]> {
+/** Build the client, rewording the library's errors about the access mode with the CLI's options. */
+function createClient(deps: CliDeps, options: DestatisClientOptions): ReturnType<CliDeps["createClient"]> {
   options.onRetry = (event) => logOf(deps).warn("http", retryMessage(event));
   // Text of an answer replaced with U+FFFD (invalid bytes, a lone surrogate) is never silent.
   options.onWarning = (message) => logOf(deps).warn("api", message);
   try {
     return deps.createClient(options);
   } catch (err) {
-    if (err instanceof DestatisValidationError && err.message.endsWith(TOKEN_WITH_LOGIN_PROBLEM)) {
-      throw new DestatisUsageError(
-        `A token cannot be combined with a username/password (set: ${setBy.join(", ")}). ` +
-          "Pass either --token (env DESTATIS_API_TOKEN) or --username/--password " +
-          "(env DESTATIS_USERNAME / DESTATIS_PASSWORD), not both." +
-          (fromFile ? " Remove the stored one you don't use: `destatis config unset token` (or `username` and `password`)." : ""),
-        { cause: err },
-      );
-    }
-    if (err instanceof DestatisValidationError && err.message.endsWith(CREDENTIAL_PAIR_PROBLEM)) {
-      throw new DestatisUsageError(
-        "Provide BOTH --username and --password (or use --token). " +
-          "Env: DESTATIS_USERNAME + DESTATIS_PASSWORD, or DESTATIS_API_TOKEN." +
-          (fromFile
-            ? ` The credentials file holds no ${options.username === undefined ? "username" : "password"}: ` +
-              `\`destatis config set ${options.username === undefined ? "username" : "password"}\` stores it.`
-            : ` Set: ${setBy.join(", ")} only.` +
-              (holdsStoredLogin(deps)
-                ? " A login is stored in the credentials file, but it is not read while a flag or a DESTATIS_* " +
-                  `variable gives any credential: remove ${setBy.join(" and ")} to use it.`
-                : "")),
-        { cause: err },
-      );
-    }
     if (err instanceof DestatisValidationError && err.message.endsWith(NO_CREDENTIALS_PROBLEM)) {
       throw new DestatisUsageError(NO_CREDENTIALS_MESSAGE, { cause: err });
     }
@@ -404,17 +205,14 @@ function createClient(
   }
 }
 
-/** Translate resolved global CLI options + credentials into client options. */
-export function toClientOptions(global: GlobalOptions, creds: ResolvedCredentials): DestatisClientOptions {
-  const options: DestatisClientOptions = {};
+/** Translate resolved global CLI options and the login into client options. */
+export function toClientOptions(global: GlobalOptions, login: Login): DestatisClientOptions {
+  const options: DestatisClientOptions = { ...login };
   if (global.baseUrl !== undefined) options.baseUrl = global.baseUrl;
   if (global.timeout !== undefined) options.timeoutMs = global.timeout;
   if (global.userAgent !== undefined) options.userAgent = global.userAgent;
   if (global.maxRetries !== undefined) options.maxRetries = global.maxRetries;
   if (global.maxResponseBytes !== undefined) options.maxResponseBytes = global.maxResponseBytes;
-  if (creds.token !== undefined) options.token = creds.token;
-  if (creds.username !== undefined) options.username = creds.username;
-  if (creds.password !== undefined) options.password = creds.password;
   if (global.guest === true) options.guest = true;
   return options;
 }
@@ -657,38 +455,6 @@ function rootCommand(command: Command): Command {
 }
 
 /**
- * Warn (once, to stderr) when a credential arrived on the command line rather
- * than via its env var. Argv is visible in the process table (ps / /proc) and is
- * persisted in shell history, so a flag-supplied credential — especially the
- * account *password* — is exposed to other local users and to disk. The env var
- * is the preferred path (and takes effect whenever the flag is absent).
- *
- * commander records an explicit flag as source "cli"; an env value seeded via
- * setOptionValue has source undefined, so this fires only for the argv path and
- * never for the env path. The credential value itself is never printed.
- */
-function warnArgvCredentials(deps: CliDeps, command: Command): void {
-  const root = rootCommand(command);
-  const flagged: string[] = [];
-  const check: Array<{ opt: string; env: string }> = [
-    { opt: "token", env: "DESTATIS_API_TOKEN" },
-    { opt: "username", env: "DESTATIS_USERNAME" },
-    { opt: "password", env: "DESTATIS_PASSWORD" },
-  ];
-  for (const { opt, env } of check) {
-    if (root.getOptionValueSource(opt) === "cli") flagged.push(`--${opt} (env ${env})`);
-  }
-  if (flagged.length > 0) {
-    logOf(deps).warn(
-      "cli",
-      `credential(s) passed on the command line are visible in the process ` +
-        `list and shell history. Prefer the environment variable(s): ${flagged.join(", ")}, ` +
-        "or store them once with `destatis config set`.",
-    );
-  }
-}
-
-/**
  * Warn (once per run, a WARN record of `destatis.http`) when the requests go to a remote host over plain
  * `http:` (P20): the library's `cleartextProblem` for the effective base URL
  * (`--base-url`, else the default), naming what travels with them — "the token" or
@@ -696,8 +462,8 @@ function warnArgvCredentials(deps: CliDeps, command: Command): void {
  * after the options and credentials are checked, right before the command's first
  * request, so help, `--version` and usage errors never warn. Never prints a value.
  */
-function warnCleartext(deps: CliDeps, global: GlobalOptions, creds: ResolvedCredentials): void {
-  const secrets = creds.token !== undefined ? ["the token"] : creds.present ? ["the login"] : [];
+function warnCleartext(deps: CliDeps, global: GlobalOptions, login: Login): void {
+  const secrets = login.token !== undefined ? ["the token"] : login.username !== undefined ? ["the login"] : [];
   const problem = cleartextProblem(global.baseUrl ?? DEFAULT_BASE_URL, secrets);
   if (problem !== undefined) logOf(deps).warn("http", problem);
 }
@@ -712,8 +478,7 @@ async function withCredentialsHint(body: () => Promise<void>): Promise<void> {
   } catch (err) {
     if (err instanceof DestatisValidationError && err.message.endsWith(CREDENTIALS_REQUIRED_PROBLEM)) {
       throw new DestatisUsageError(
-        "This command needs credentials. Set --token (env DESTATIS_API_TOKEN) " +
-          `or --username/--password (env DESTATIS_USERNAME / DESTATIS_PASSWORD), or ${STORE_CREDENTIALS_HINT}. ` +
+        `This command needs credentials. ${GIVE_CREDENTIALS_HINT}, or ${STORE_CREDENTIALS_HINT}. ` +
           "A free account is available at https://www-genesis.destatis.de.",
         { cause: err },
       );
@@ -730,17 +495,18 @@ function commandPath(command: Command): string {
 }
 
 /**
- * `--guest` is an explicit choice of anonymous access, so a credential next to it —
- * a flag, or a set variable — is a contradiction, not something to pick from: a usage
- * error naming the flags and variables (never their values).
+ * `--guest` is an explicit choice of anonymous access, so a credential given to the run next to it (a
+ * flag, a set variable) is a contradiction, not something to pick from: a usage error naming the
+ * flags and variables (never their values). Stored ones are not read as guest.
  */
-function checkGuestAlone(global: GlobalOptions, root: Command): void {
+function checkGuestAlone(deps: CliDeps, global: GlobalOptions, root: Command): void {
   if (global.guest !== true) return;
-  const given: string[] = [];
-  for (const key of ["token", "username", "password"] as const) {
-    if (nonBlank(global[key]) === undefined) continue;
-    given.push(root.getOptionValueSource(key) === "env" ? CREDENTIAL_ENV_VARS[key] : `--${key}`);
-  }
+  const options = root.opts<Record<string, unknown>>();
+  const given = CREDENTIALS.flatMap(({ name, flag, env }) => {
+    if (options[name] !== undefined) return [flag];
+    if (options[`${name}Stdin`] === true) return [`${flag}-stdin`];
+    return [env, `${env}_FILE`].filter((variable) => (deps.env?.[variable] ?? "").trim() !== "");
+  });
   if (given.length > 0) {
     throw new DestatisUsageError(
       `--guest cannot be combined with credentials (${given.join(", ")} set). ` +
@@ -755,7 +521,7 @@ function checkGuestAlone(global: GlobalOptions, root: Command): void {
  * options + this command's options) and the positional args.
  *
  * Access is explicit (no silent guest): a command that sends credentials runs with
- * credentials (flags or env vars) or with `--guest`; neither is a usage error
+ * credentials (any source) or with `--guest`; neither is a usage error
  * naming both ways (the library's `NO_CREDENTIALS_PROBLEM`, reworded), and so is
  * `--guest` together with a credential. `options.guest` marks the commands guest
  * access covers (`find`); any other is refused with `--guest` before any request.
@@ -787,50 +553,28 @@ export function action(
     const memory = given === undefined || given === "default" ? limits.memoryBytes : undefined;
     const capped = (options: DestatisClientOptions): DestatisClientOptions =>
       memory === undefined ? options : { ...options, maxResponseBytes: responseCapFor(memory) };
-    checkGuestAlone(global, root);
+    checkGuestAlone(deps, global, root);
     // A command that sends no credentials (`hello`) neither reads nor checks them, so
     // a malformed or half-set variable can't stop it. It always runs as guest.
     if (options.credentials === false) {
-      const client = createClient(deps, capped({ ...toClientOptions(global, { present: false }), guest: true }));
-      warnArgvCredentials(deps, command);
-      warnCleartext(deps, global, { present: false });
+      const client = createClient(deps, capped({ ...toClientOptions(global, {}), guest: true }));
+      warnCleartext(deps, global, {});
       await fn({ client, global, opts: command.opts() }, positionals);
       return;
     }
     if (global.guest === true && options.guest !== true) {
       throw new DestatisUsageError(
         `\`${commandPath(command)}\` needs an account; --guest covers \`find\` only. ` +
-          "Set --token (env DESTATIS_API_TOKEN) or --username/--password (env DESTATIS_USERNAME / DESTATIS_PASSWORD), " +
-          `or ${STORE_CREDENTIALS_HINT}.`,
+          `${GIVE_CREDENTIALS_HINT}, or ${STORE_CREDENTIALS_HINT}.`,
       );
     }
-    let sources: Record<keyof typeof CREDENTIAL_ENV_VARS, string | undefined> = {
-      token: root.getOptionValueSource("token"),
-      username: root.getOptionValueSource("username"),
-      password: root.getOptionValueSource("password"),
-    };
-    let creds: ResolvedCredentials = global.guest === true ? { present: false } : resolveCredentials(global);
-    checkEnvCredentials(creds, sources);
-    // flags > DESTATIS_* variables (per field) > the credentials file > none. The file
-    // is a source of its own, not a fallback per field: it is read only when the flags
-    // and variables give no credential at all, so one login is never pieced together
-    // from two places — and a problem with the file never stops a run that has one.
-    // `--guest` doesn't read it either.
-    let fromFile = false;
-    if (global.guest !== true && creds.token === undefined && creds.username === undefined && creds.password === undefined) {
-      const stored = storedCredentials(deps);
-      if (stored !== undefined) {
-        creds = stored;
-        sources = { token: FILE_SOURCE, username: FILE_SOURCE, password: FILE_SOURCE };
-        fromFile = true;
-      }
-    }
-    // A token together with a username or password (from any source), no credentials
-    // without --guest, or half a username/password pair: the library refuses, and the
-    // error is reworded here (exit 2, before any request).
-    const client = createClient(deps, capped(toClientOptions(global, creds)), credentialSourceNames(creds, sources), fromFile);
-    if (creds.present) warnArgvCredentials(deps, command);
-    warnCleartext(deps, global, creds);
+    // One login from one place (`resolveCredentials`), checked before any request: a later source is
+    // not read when an earlier one gives any credential, so a problem with it never stops the run.
+    // `--guest` reads none.
+    const login: Login = global.guest === true ? {} : ((await resolveLogin(deps, command, chooseLogin))?.values ?? {});
+    // Neither a login nor --guest: the library refuses, and the error is reworded (exit 2).
+    const client = createClient(deps, capped(toClientOptions(global, login)));
+    warnCleartext(deps, global, login);
     await withCredentialsHint(() => fn({ client, global, opts: command.opts() }, positionals));
   };
 }

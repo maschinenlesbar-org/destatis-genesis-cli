@@ -68,10 +68,11 @@ packages/client/src/
     client.ts    # DestatisClient — helloworld/find + catalogue/metadata/data groups
     operations.ts # the skills' use cases: fetchData / findStatistics / getFlatTable / describeObject / browseCatalogue
     zip.ts       # the files of a download's ZIP (node:zlib; bounded, no ZIP64)
-    credentials.ts # CredentialStore — the credentials file behind `destatis config` (internal)
+    credentials.ts # the credentials file, secret files, helpers, resolveCredentials (internal; the shared kit)
+    credentials-spec.ts # this API's credentials: names, variables, flags, chooseLogin (internal)
     index.ts     # the client's public surface (the library entry re-exports it)
 apps/cli/src/cli/
-    io.ts        # injectable I/O + env seam (CliDeps / CliIO), readSecretFrom, the logger and the clock
+    io.ts        # injectable I/O + env seam (CliDeps / CliIO), the logger and the clock
     log.ts       # the stderr log: records with ts, level, topic; --log-format text|jsonl
     credentials.ts # re-exports the client's CredentialStore
     limits.ts    # the container's cgroup limits (memory -> response cap, pids)
@@ -224,7 +225,7 @@ What the library rejects:
   a padded, dash-led or mid-phrase URL reached a refusal, a server's echo of the term and
   commander's echo — and
   the whole values of `--token`/`--username`/`--password`, of the three
-  `DESTATIS_*` variables and of any token-shaped argument (`looksLikeToken`) with
+  `DESTATIS_*` variables, of every credential found elsewhere (`addSecret`) and of any token-shaped argument (`looksLikeToken`) with
   `***` (`redactSecrets`: whole occurrences only, values under 4 characters
   skipped), in the forms a server echoes them back in: raw, JSON-escaped (also with
   DEL, C1 and bidi controls as stdout's JSON escapes them) and URL-encoded, as the library scrubs its
@@ -282,15 +283,13 @@ What the library rejects:
   `username` without a `password` (or the reverse) throws at construction —
   `Invalid credentials: Provide both username and password (or a token).` A lone
   username used to go out in the token's wire format, a lone password was dropped.
-  The CLI's `resolveCredentials` keeps only the flag > env precedence; `action()`
-  builds the client first and rewords this error with the flags and env vars.
+  The apps refuse it first (`chooseLogin`), naming the flags and variables.
 - **A token together with a login** (`tokenOrLoginProblem`): a `token` next to a
   `username` or `password` (after blank-to-unset) throws at construction —
   `Invalid credentials: Pass either a token or a username and password, not both.`
   (`TOKEN_WITH_LOGIN_PROBLEM`, no value in it). Until the follow-up round of
-  2026-10-06 the token won silently. The CLI has no rule of its own: it passes every
-  credential set (flag > env per field) and rewords the library's error, naming the
-  flags/variables that were set (exit 2, no request).
+  2026-10-06 the token won silently. The apps refuse it first
+  (`chooseLogin`), naming the flags, variables or files (exit 2, no request).
 - **The access mode is explicit** (`accessModeProblem`, follow-up round
   2026-10-06: "no fallbacks … make no auth usecase explicit"): a client runs with
   credentials or with `guest: true`, chosen by the caller. Neither throws at
@@ -364,43 +363,46 @@ live 2026-09-26; `catalogue`/`metadata`/`data` answer 401 + Code 15 then), so a
 guest client (`guest: true`, CLI `--guest`) may call `find()` while the account-only
 groups demand credentials (`requireAuth()` in `client.ts`, see above). The client
 (`client.ts`) supplies the credential headers via `postJson`/`postRaw`; the CLI
-resolves credentials with precedence **flag > env > unset** (`--token` seeded from
-`DESTATIS_API_TOKEN`, etc., in `program.ts`; values checked by the library's
-`credentialProblem`, precedence in `shared.ts:resolveCredentials`). Per field a flag
-beats its variable, so `--username` combines with `DESTATIS_PASSWORD`; nothing else
-is picked. A token together with a username or password, from any source (flags,
-variables, mixed), is two logins whose intended one can't be told: the library
-refuses it (`tokenOrLoginProblem`, see above) and the CLI rewords that as a usage
-error naming the sources (exit 2, no request). Supplying only one of
-username/password is rejected by the library (see below) and reworded by the CLI
-with the flags (exit 2), naming the half that was set and where (`Set: DESTATIS_USERNAME
-only.`) and, when the credentials file holds a login, that it was set aside.
+finds the login as follows.
 
-The **credentials file** is written by the CLI only; its store lives with the client as an internal
-module, so the MCP server can read it too: `packages/client/src/credentials.ts`
-(`CredentialStore`, the same mechanism as openka-cli's `ka config`, not part of the library's
-public surface; `apps/cli/src/cli/credentials.ts` re-exports it) and `destatis
-config` (`apps/cli/src/cli/commands/config.ts`; names `token`, `username`, `password`). A
-link, another user's file or one others can read is refused with a `DestatisError` (exit 1):
-one others can read names `chmod 600`, a link the file itself in its place or `destatis config
-set` again. It reaches the CLI through `CliDeps.credentials`, which only `defaultDeps` sets, so a test
-that does not ask for one never reads the user's file. `action()` (`shared.ts`,
-`storedCredentials`) reads it only when the flags and variables give no credential at
-all (and not with `--guest`, nor for `hello`), and then takes the whole login from it:
-the file is a third tier, not a per-field fallback, so a login is never pieced
-together from two places. Its values go through the same library checks (token with a
-login, half a pair; reworded naming `the stored token` etc.), a stored value the
-library would refuse is a `DestatisError` (exit 1) naming the credential, and every
-value read is handed to `CliDeps.redact` (set by `run()`'s `withRedactedOutput`) so a
-server echo of it prints `***`; `config get` and `config set` do the same with the
-value they read (`config get --reveal` prints through the unredacted `io.outRaw`). `config set` reads through `CliIO.readSecret`
-(`readSecretFrom`: raw mode without echo on a terminal, the whole input from a pipe,
-at most 64 KiB either way), never from argv. On a terminal it drops escape sequences
-(arrow keys, bracketed-paste markers), keeps every other character and refuses a paste
-with more after its first line break. It drops trailing line breaks only and applies the store's rule
-(`credentialValueProblem`: not blank, no line break or other control character —
-spaces and tabs inside are allowed, since a password may hold them) plus the library's
-`credentialProblem`.
+Finding the login is the apps' job, with one function of the client, `resolveCredentials`
+([`credentials.ts`](packages/client/src/credentials.ts), internal, not part of the library's public
+surface), so that the CLI and the MCP server agree. Precedence: *command line > environment variable or its `_FILE` > `$CREDENTIALS_DIRECTORY` > credentials file > none*. The first source that gives
+any credential is used, and the later ones are not even read; a flag, a variable and a `_FILE` count as
+one source, the run itself, and the earlier one wins per credential, so `--username` combines with
+`DESTATIS_PASSWORD`. A value that cannot be used is an error naming its source, never a reason to try the
+next. What differs per API (names, variables, the rule for a value, which flags take a secret) and the
+rule for one login (`chooseLogin`) are in
+[`credentials-spec.ts`](packages/client/src/credentials-spec.ts), read by the CLI and the server; the
+rest is the workspace's shared kit, the same file in every CLI that needs a credential.
+
+A token together with a username or password is two logins whose intended one can't be told, and half
+a pair is none: `chooseLogin` refuses both, naming the sources (exit 2, no request), as the library's
+constructor does (`tokenOrLoginProblem`, `credentialPairProblem`, see above). `--guest` next to a
+credential given to the run is refused by `checkGuestAlone` (`shared.ts`), which reads no file and no
+stdin; as guest, and for `hello`, no source is read.
+
+- **The credentials file** (`destatis config`): JSON of name → value or `{ "helper": "<command>" }`,
+  0600 in a 0700 directory, replaced atomically under a lock. It reaches the CLI through
+  `CliDeps.credentials`, which only `defaultDeps` sets, and the server only when it runs from its
+  bin: a test never reads a user's file.
+- **A `_FILE` or systemd credential** is a regular file of at most 4 KiB, in UTF-8, one trailing line
+  break dropped. Its owner and mode are not checked: an orchestrator mounts it as root's, 0444, or
+  through a link.
+- **A helper** runs through `/bin/sh -c` without stdin, 60 s at most; the first line counts. Only one
+  the user stored is ever run; nothing here asks a keychain by itself. Its stderr goes to the terminal
+  in the CLI, nowhere in the server, whose stderr is the log.
+- **Secrets**: a value is handed to `CliDeps.addSecret` before it is checked, and replaced in every
+  record from then on, a server's echo of it included.
+- **Argv**: `--token` and `--password` are `argv: "deprecated"` in the spec: they work and log a WARN
+  record of `destatis.config`; `"refused"` is the next step. `--token-stdin` and `--password-stdin`
+  (`apps/cli/src/cli/login.ts`, through `CliIO.readPiped`) read the secret from a pipe; stdin holds one
+  value, so not both.
+- **`config set`** reads through `CliIO.readSecret` (`readSecretFrom` in the CLI's `credentials.ts`:
+  raw mode without echo on a terminal, the whole input from a pipe, at most 64 KiB either way), never
+  from argv. On a terminal it drops escape sequences (arrow keys, bracketed-paste markers), keeps
+  every other character and refuses a paste with more after its first line break. A value is stored
+  exactly as given: spaces and tabs inside are allowed, a control character or a line break is not.
 
 Two things the transport MUST get right (both found by live testing):
 
@@ -672,8 +674,10 @@ without `//` and the host refused, never echoing the password; requests to the p
 stdout's redaction linear), P30 `-o` links (`--force` follows no other user's link in a shared
 directory; EACCES isn't "exists"; a stream is checked on its descriptor; the owners injected
 through `nodeFilesFor`, the adapter maps the body's `files` onto CliIO's `-o` members and writes a
-`data tablefile` download, whose bytes are written as they came) and P31 the release pipeline
-(three jobs, the SBOM tool locked in `tools/sbom`). The kit puts the credential of P28 and P29 in
+`data tablefile` download, whose bytes are written as they came) P31 the release pipeline
+(three jobs, the SBOM tool locked in `tools/sbom`) and P33 the credentials file and the other sources of the login (which one a run sends; `config`
+never takes or repeats a value from argv; a refused file; no secret in a record or in `--help`;
+helpers, fake ones only). The kit puts the credential of P28 and P29 in
 the base URL's userinfo, which this client refuses: their adapters move it to the login it stands
 for (`withLogin`, `argvWithLogin` in `apps/cli/test/helpers.ts`: `https://alice:pw@host` is the
 user alice with the password pw, `https://TOKEN@host` the token), so the scrub they check is the
@@ -724,10 +728,10 @@ under `apps/` together, one version, one tag. Its npm README is the root `MCP.md
 **The login.** The kit's credentials hook (`apps/mcp/src/mcp/credentials.ts`) asks `api.ts`'s
 `findCredentials` once, at the first tool call that needs the client, and builds the client with
 what it returns. `findCredentials` takes the login from the server's environment
-(`DESTATIS_API_TOKEN`, or `DESTATIS_USERNAME` and `DESTATIS_PASSWORD`), else (only when the server
-runs from its bin, never in a test) from the credentials file through the client's
-`CredentialStore`. Each source is used whole, as the CLI does: a token together with a username or
-password, half a pair, or a half from each place is the call's error naming the fix; a value no
+(`DESTATIS_API_TOKEN`, or `DESTATIS_USERNAME` and `DESTATIS_PASSWORD`, or their `_FILE` forms), else
+from `$CREDENTIALS_DIRECTORY`, else (only when the server runs from its bin, never in a test) from the
+credentials file: the client's `resolveCredentials`, with the CLI's own `chooseLogin`. Each source is used whole, as the CLI does: a token together with a username or
+password, half a pair, or a half from each source is the call's error naming the fix; a value no
 header can carry (the library's `credentialProblem`) is an error naming where it came from, never
 the value; passwords are used as given (inner spaces kept). No login is an error naming every way
 to give one, and the next call looks again. Not at start: the handshake, the tool list, the
@@ -868,14 +872,13 @@ controls as `\uXXXX`, so no text that reaches a record, by whatever path, can sp
 forge another one or steer the terminal. Before that a lone surrogate (half a
 character, which jq rejects, stopping the whole stream) becomes U+FFFD (`toWellFormed`),
 and a message longer than `MAX_RECORD_MESSAGE` (4000 characters, exported) is cut at a
-code point and ends in `… (N more characters)`. The areas are `cli` (usage errors, commander's messages, unexpected errors, the
-warning about a credential given as a flag), `api` (GENESIS's answers: its error
+code point and ends in `… (N more characters)`. The areas are `cli` (usage errors, commander's messages, unexpected errors), `api` (GENESIS's answers: its error
 answers and the credentials hints after them, and a malformed answer, a
 `DestatisParseError`: bad JSON, the wrong shape, an empty body, a login check that
 confirms nothing), `http` (the connection,
-the cleartext warning), `config` (the credentials file: what `destatis config
-set|unset|list` did, and every failure to read, write or use the file — a
-`CredentialsFileError`, exit 1 — whether `config` or a command that needs the login
+the cleartext warning), `config` (the credentials: what `destatis config
+set|unset|list` did, the warning about a deprecated flag, and every failure to read, write or use the file — a
+`CredentialsError`, exit 1 — whether `config` or a command that needs the login
 read it; a usage error of `config`, such as a refused name or value, stays `cli`) and
 `output`
 (the `-o` file written, `Wrote N bytes …`; an answer that can't be printed, an `OutputError`, exit
@@ -918,7 +921,7 @@ command: `destatis catalogue <subcommand>`" before that help, so every failed ru
 ERROR record (`writeCommanderErr`). The log is built with the run's redaction (`withRedactedOutput`), which
 replaces a secret in the message only, before it is escaped: the frame is never touched,
 and a secret is kept out of the log in either format — including a credential read from
-the credentials file, which `action()` hands to `CliDeps.redact`. `CliDeps.now`
+the credentials file, which `resolveCredentials` hands to `CliDeps.addSecret`. `CliDeps.now`
 makes the timestamps testable. stdout carries data only. Left raw, because it is not a
 log record: the no-echo prompt of `destatis config set` (`readSecretFrom`, straight to
 `process.stderr`). Outside `run()`, the bin shim logs through `processLogger(argv)` (the

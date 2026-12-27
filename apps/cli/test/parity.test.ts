@@ -524,7 +524,7 @@ test("parity #5: the CLI keeps its flag hint for an embedded credential", async 
     argv: ["--compact", "--base-url", "https://u:p@h.example", "hello"],
     lib: async () => undefined,
   });
-  assert.match(p.cli.err, /Must not embed credentials \(user:pass@host\)\. Use --token or --username\/--password\./);
+  assert.match(p.cli.err, /Must not embed credentials \(user:pass@host\)\. Use --token-stdin, or --username with --password-stdin\./);
 });
 
 test("parity #5 control: a base URL with a path prefix sends the identical request", async () => {
@@ -541,7 +541,7 @@ test("parity #5 control: a base URL with a path prefix sends the identical reque
 
 // ---- Finding 3 (PAT-7): username and password come as a pair --------------------------
 
-const PAIR_CLI = /^ERROR \[destatis\.cli\] Provide BOTH --username and --password \(or use --token\)\. Env: DESTATIS_USERNAME \+ DESTATIS_PASSWORD, or DESTATIS_API_TOKEN\. Set: (--username|--password|DESTATIS_USERNAME|DESTATIS_PASSWORD) only\.$/m;
+const PAIR_CLI = /^ERROR \[destatis\.cli\] A login is a username and a password, or a token\. Set: (--username|--password|DESTATIS_USERNAME|DESTATIS_PASSWORD) only; the (username|password) is missing\./m;
 const PAIR_LIB = /^Invalid credentials: Provide both username and password \(or a token\)\.$/;
 
 const pairCases: Array<{ label: string; argv: string[]; env?: Record<string, string>; lib: (t: Transport) => Promise<unknown> }> = [
@@ -618,10 +618,10 @@ test("parity #3 control: a username/password pair sends the identical request", 
 // ---- Finding 6 (PAT-7): account-only endpoints need credentials ------------------------
 
 const NO_CREDS_CLI =
-  /^ERROR \[destatis\.cli\] No credentials\. Set --token \(env DESTATIS_API_TOKEN\) or --username\/--password \(env DESTATIS_USERNAME \/ DESTATIS_PASSWORD\), store them once with `destatis config set token` \(or `username` and `password`\), or pass --guest to run without an account \(guest access covers `find` only\)\. A free account is available at https:\/\/www-genesis\.destatis\.de\.$/m;
+  /^ERROR \[destatis\.cli\] No credentials\. Set DESTATIS_API_TOKEN, or DESTATIS_USERNAME and DESTATIS_PASSWORD \(or pass --token-stdin, or --username with --password-stdin\), store them once with `destatis config set token` \(or `username` and `password`\), or pass --guest to run without an account \(guest access covers `find` only\)\. A free account is available at https:\/\/www-genesis\.destatis\.de\.$/m;
 const NO_CREDS_LIB =
   /^Invalid credentials: No credentials: pass a token, a username and password, or guest: true for guest access \(whoami and find only\)\.$/;
-const NEEDS_CLI = /^ERROR \[destatis\.cli\] `[a-z ]+` needs an account; --guest covers `find` only\. Set --token \(env DESTATIS_API_TOKEN\) or --username\/--password/m;
+const NEEDS_CLI = /^ERROR \[destatis\.cli\] `[a-z ]+` needs an account; --guest covers `find` only\. Set DESTATIS_API_TOKEN, or DESTATIS_USERNAME and DESTATIS_PASSWORD/m;
 const NEEDS_LIB = /^Invalid credentials: This endpoint needs an account \(a token, or a username and password\)\.$/;
 
 const needsCases: Array<{ label: string; argv: string[]; env?: Record<string, string>; lib: (t: Transport) => Promise<unknown> }> = [

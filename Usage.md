@@ -7,44 +7,48 @@ statistic `12411`) — find them with `find` / `catalogue`.
 
 ## Credentials & global options
 
-Set credentials once (see [README](README.md)). Prefer the **environment
-variables** over the flags: a credential passed as a flag is visible in the
-process table and shell history, so the CLI warns to stderr when it detects one.
+Set the login once (see the [README](README.md#credentials)), in the environment or in the credentials
+file; a token or password never belongs on the command line, where `ps` and the shell history show it.
 Nothing the CLI prints repeats a credential: the token, username and password
-(flag or env var) and any `user:pass@` in a URL show as `***` — in usage errors, in
+(from any source) and any `user:pass@` in a URL show as `***` — in usage errors, in
 an unknown command or surplus argument, and in a server answer that echoes them — in
 the data on stdout only as a whole value (`"Username": "***"`), never inside other text.
 
 ```bash
 export DESTATIS_API_TOKEN="…"          # or DESTATIS_USERNAME + DESTATIS_PASSWORD
+export DESTATIS_API_TOKEN_FILE=/run/secrets/token   # or a file that holds it (each variable has a _FILE form)
 
 # Or stored once in a credentials file (typed without echo, or piped in)
 destatis config set token              # or: config set username, config set password
+
+# Or piped in for one run
+pass show genesis | destatis --username me --password-stdin logincheck
 ```
 
-Precedence is flags > `DESTATIS_*` variables (per field) > the credentials file >
-none. `destatis config` keeps the login in `$XDG_CONFIG_HOME/destatis-genesis/credentials`
-(else `~/.config/destatis-genesis/credentials`), mode 0600, written atomically;
-`config set token|username|password` reads the value from a prompt without echo or
-from stdin (at most 64 KiB), never from the command line (an extra argument, or a value given with
-`--token`, `--username` or `--password`, is a usage error, exit 2, nothing stored, and the value is not repeated); `config get <name>` shows it masked
-(`abcd…wxyz`; `****` for a password and for any value below 20 characters; `--reveal`
-prints it whole); `config list` and `config unset <name>` do what they
-say. `destatis config` prints to stdout only and refuses `-o` (exit 2). The file is read only when no flag and no variable gives any credential, and
-then as a whole (never combined with a flag or variable); its login follows the same
-rules (a token with a username or password, or half a pair, exits 2). A file that
-others can read is refused (exit 1, naming `chmod 600`), and only when it is needed;
-`--guest` and `hello` never read it.
+Precedence: *command line > environment variable or its `_FILE` > `$CREDENTIALS_DIRECTORY` > credentials file > none*
+(details in the [README](README.md#credentials)). `destatis config` keeps the login in
+`$XDG_CONFIG_HOME/destatis-genesis/credentials` (else `~/.config/destatis-genesis/credentials`), mode 0600, written
+atomically. `config set token|username|password` reads the value from a prompt without echo or from
+stdin (at most 64 KiB), never from the command line: an extra argument, or a value given with
+`--token`, `--username` or `--password`, is a usage error (exit 2, nothing stored, the value not
+repeated). `config set <name> --helper '<command>'` stores a command that prints the value instead.
+`config get <name>` shows it masked (`abcd…wxyz`; `****` for a password and for any value below 20
+characters; `--reveal` prints it whole), `config list` what is stored, and `config unset <name>`
+removes it. `destatis config` prints to stdout only and refuses `-o` (exit 2).
+The login follows the same rules wherever it comes from: a token with a username or password, or half
+a pair, exits 2. A file that others can read is refused (exit 1, naming `chmod 600`), and only when it
+is needed; `--guest` and `hello` never read it.
 
 Global options (valid on any command). Each option takes one value: giving one
-twice (`--start-year 2020 --start-year 2021`, `--token a --token b`) is a usage
+twice (`--start-year 2020 --start-year 2021`, `--username a --username b`) is a usage
 error (exit 2), not "the last one wins".
 
 | Flag | Meaning |
 |---|---|
-| `--token <t>` | API token (env `DESTATIS_API_TOKEN`) |
+| `--token-stdin` | read the API token from stdin (or `DESTATIS_API_TOKEN`, `DESTATIS_API_TOKEN_FILE`, `destatis config set token`) |
 | `--guest` | run without an account, as the GENESIS guest user — `find` and `hello` only. Required when no credentials are set (no silent guest access); refused together with any credential, flag or `DESTATIS_*` variable (exit 2) |
-| `--username <u>` · `--password <p>` | account login (env `DESTATIS_USERNAME` / `DESTATIS_PASSWORD`; a flag beats its variable per field, so `--username` combines with `DESTATIS_PASSWORD`). Not together with a token from `--token` or `DESTATIS_API_TOKEN` (usage error, exit 2, naming the sources) |
+| `--username <u>` · `--password-stdin` | account login; the password is read from stdin (or `DESTATIS_USERNAME` / `DESTATIS_PASSWORD`, their `_FILE` forms, `destatis config set`). A flag beats its variable per field, so `--username` combines with `DESTATIS_PASSWORD`. Not together with a token (usage error, exit 2, naming the sources) |
+| `--token <t>` · `--password <p>` | **deprecated**, removed in the next minor release: the secret is visible in `ps` and kept in the shell history. Still work, with a `WARN` record of `destatis.config` |
 | `--base-url <url>` | API base (default `https://genesis.destatis.de`); `http(s)` only, written `https://` and the host (not `http:host` or `http:///host`), a path prefix is fine, but no query, fragment, userinfo, backslash, whitespace or control characters. Requests go to the URL as it parses (host lower-cased, a default port dropped). A remote `http:` URL logs `… WARN  [destatis.http] … sent unencrypted to <host> (http:, not https:)` on stderr once per run, naming `the token` or `the login` when one is sent (never its value); loopback hosts don't warn |
 | `--language <de\|en>` | response language (not sent unless given; the server default is `de`; English data labels are partial) |
 | `--pagelength <n>` | max list results, `1..25000` (server default 100) |

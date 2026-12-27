@@ -13,11 +13,9 @@ import { MAX_TIMEOUT_MS } from "@maschinenlesbar.org/destatis-genesis-client/int
 import { MAX_RETRIES } from "@maschinenlesbar.org/destatis-genesis-client/internal/engine";
 import { LANGUAGES, MAX_PAGELENGTH } from "@maschinenlesbar.org/destatis-genesis-client/internal/params";
 import {
-  CREDENTIAL_ENV_VARS,
   parseIntArg,
   parseBoundedInt,
   parseHeaderValue,
-  parseSecret,
   parseOutputPath,
   parseBaseUrl,
 } from "./shared.js";
@@ -27,7 +25,8 @@ import { registerCatalogueCommands } from "./commands/catalogue.js";
 import { registerMetadataCommands } from "./commands/metadata.js";
 import { registerDataCommands } from "./commands/data.js";
 import { registerConfigCommands } from "./commands/config.js";
-import { CredentialStore } from "./credentials.js";
+import { CredentialStore, readSecretFrom } from "./credentials.js";
+import { addLoginOptions, readPipedFrom } from "./login.js";
 import { DEFAULT_LOG_FORMAT, logFormatProblem } from "./log.js";
 
 /**
@@ -54,29 +53,17 @@ export const VERSION = readVersion();
  * built elsewhere — every test that does not ask for it — never read one.
  */
 export const defaultDeps: CliDeps = {
-  io: defaultIO,
+  io: {
+    ...defaultIO,
+    readSecret: (prompt) => readSecretFrom(process.stdin, process.stderr, prompt),
+    readPiped: () => readPipedFrom(process.stdin),
+  },
   createClient: (options) => new DestatisClient(options),
   env: process.env,
   credentials: () => CredentialStore.fromEnv(process.env),
   // In a container: the memory and pids limits (cgroup), for action()'s checks.
   limits: () => readContainerLimits(),
 };
-
-/**
- * Read a credential env var. A missing, empty, or whitespace-only value is treated
- * as unset (returns undefined) so it never seeds a blank credential; any other value
- * is used exactly as set (never trimmed into a different credential).
- *
- * The value is NOT validated here: help, `--version` and `hello` must work whatever
- * the variable holds, and a flag may override it. `action()` checks the values a
- * command actually uses (`checkEnvCredentials` in shared.ts).
- */
-function readEnv(env: Record<string, string | undefined>, name: string): string | undefined {
-  const raw = env[name];
-  if (typeof raw !== "string") return undefined;
-  if (raw.trim().length === 0) return undefined;
-  return raw;
-}
 
 /** commander value-parser for `--log-format`. */
 function parseLogFormat(value: string): string {
@@ -93,18 +80,14 @@ export function buildProgram(deps: CliDeps = defaultDeps): Command {
     .description(
       "CLI for the DESTATIS GENESIS-Online REST API " +
         "(https://genesis.destatis.de) — Germany's official-statistics database. " +
-        "Needs a free account: pass --token (env DESTATIS_API_TOKEN) or " +
-        "--username/--password (env DESTATIS_USERNAME / DESTATIS_PASSWORD), or store them once " +
-        "with `destatis config set token` (or `username` and `password`). " +
+        "Needs a free account: set DESTATIS_API_TOKEN, or DESTATIS_USERNAME and DESTATIS_PASSWORD, " +
+        "or store them once with `destatis config set token` (or `username` and `password`). " +
         "Register at https://www-genesis.destatis.de. Without an account, pass --guest " +
         "explicitly: `destatis --guest find …` searches as the GENESIS guest user; " +
         "`destatis hello` needs neither.",
     )
     .version(VERSION)
     .option("--base-url <url>", "API base URL", parseBaseUrl, "https://genesis.destatis.de")
-    .option("--token <token>", "GENESIS API token (env: DESTATIS_API_TOKEN)", parseSecret("--token <token>"))
-    .option("--username <user>", "GENESIS account username (env: DESTATIS_USERNAME)", parseSecret("--username <user>"))
-    .option("--password <pass>", "GENESIS account password (env: DESTATIS_PASSWORD)", parseSecret("--password <pass>"))
     .option(
       "--guest",
       "run without an account, as the GENESIS guest user (find only); required when no credentials are set, refused with any",
@@ -145,16 +128,7 @@ export function buildProgram(deps: CliDeps = defaultDeps): Command {
     .option("--force", "overwrite the --output file if it already exists")
     .showHelpAfterError();
 
-  // Seed each credential flag from its env var (blank treated as unset), with the
-  // value source "env". commander treats these as the option's value, which an
-  // explicit flag on the command line overrides during parse (source "cli"):
-  // flag > env var > unset, per field. The credentials file (`destatis config`) comes
-  // after both, as a whole: `action()` reads it only when they give no credential.
-  const env = deps.env ?? process.env;
-  for (const [key, name] of Object.entries(CREDENTIAL_ENV_VARS)) {
-    const value = readEnv(env, name);
-    if (value !== undefined) program.setOptionValueWithSource(key, value, "env");
-  }
+  addLoginOptions(program, deps);
 
   registerHelloCommands(program, deps);
   registerFindCommand(program, deps);
