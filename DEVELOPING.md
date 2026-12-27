@@ -674,7 +674,7 @@ without `//` and the host refused, never echoing the password; requests to the p
 stdout's redaction linear), P30 `-o` links (`--force` follows no other user's link in a shared
 directory; EACCES isn't "exists"; a stream is checked on its descriptor; the owners injected
 through `nodeFilesFor`, the adapter maps the body's `files` onto CliIO's `-o` members and writes a
-`data tablefile` download, whose bytes are written as they came) P31 the release pipeline
+`data tablefile` download, whose bytes are written as they came), P31 the release pipeline
 (three jobs, the SBOM tool locked in `tools/sbom`) and P33 the credentials file and the other sources of the login (which one a run sends; `config`
 never takes or repeats a value from argv; a refused file; no secret in a record or in `--help`;
 helpers, fake ones only). The kit puts the credential of P28 and P29 in
