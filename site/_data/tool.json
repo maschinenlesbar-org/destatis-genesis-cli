@@ -1,0 +1,22 @@
+{
+  "repo": "destatis-genesis-cli",
+  "bin": "destatis",
+  "example": "destatis data table 12411-0001 --start-year 2020",
+  "access": {
+    "type": "account",
+    "token": "DESTATIS_API_TOKEN",
+    "user": "DESTATIS_USERNAME",
+    "password": "DESTATIS_PASSWORD"
+  },
+  "documents": "destatis.de",
+  "de": {
+    "title": "Tabellen der amtlichen Statistik",
+    "by": "Statistisches Bundesamt",
+    "text": "`destatis` sucht Tabellen in der Datenbank GENESIS-Online des Statistischen Bundesamtes, beschreibt sie und lädt ihre Werte herunter."
+  },
+  "en": {
+    "title": "Tables of official statistics",
+    "by": "Federal Statistical Office",
+    "text": "`destatis` finds tables in GENESIS-Online, the database of the Federal Statistical Office, describes them and downloads their values."
+  }
+}
